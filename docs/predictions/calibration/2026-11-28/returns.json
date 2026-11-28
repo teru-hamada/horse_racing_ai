@@ -1,0 +1,24 @@
+{
+  "class_weight": {
+    "status": "completed",
+    "total_bets": 64,
+    "settled_bets": 64,
+    "hit_bets": 0,
+    "refund_bets": 0,
+    "purchase": 6400,
+    "payout": 0.0,
+    "recovery_rate": 0.0,
+    "missing_races": []
+  },
+  "sigmoid": {
+    "status": "completed",
+    "total_bets": 64,
+    "settled_bets": 64,
+    "hit_bets": 0,
+    "refund_bets": 0,
+    "purchase": 6400,
+    "payout": 0.0,
+    "recovery_rate": 0.0,
+    "missing_races": []
+  }
+}
