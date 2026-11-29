@@ -1,0 +1,17 @@
+{
+  "none": {
+    "status": "ok",
+    "races_available": 12,
+    "races_expected": 12
+  },
+  "class_weight": {
+    "status": "ok",
+    "races_available": 12,
+    "races_expected": 12
+  },
+  "sigmoid": {
+    "status": "ok",
+    "races_available": 12,
+    "races_expected": 12
+  }
+}
