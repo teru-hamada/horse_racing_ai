@@ -1,0 +1,14 @@
+{
+  "ev_cap2": {
+    "status": "completed",
+    "total_bets": 35,
+    "settled_bets": 35,
+    "hit_bets": 8,
+    "refund_bets": 0,
+    "purchase": 3500,
+    "payout": 2670.0,
+    "recovery_rate": 76.28571428571429,
+    "missing_races": [],
+    "selection_policy_id": "policy_eb17bd2589900ea2d41e"
+  }
+}
