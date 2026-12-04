@@ -679,6 +679,13 @@ def _render_collection_status(dataset_type: str) -> bool:
                 if "horse_count" in latest_job["result"]
                 else ""
             )
+            + (
+                " / DB登録済みでスキップ: "
+                f"{latest_job['result']['skipped_registered_race_count']:,}"
+                if dataset_type == "historical"
+                and "skipped_registered_race_count" in latest_job["result"]
+                else ""
+            )
         )
     # ジョブにエラーが記録されている場合だけ、失敗理由を表示する。
     if latest_job["error"]:
@@ -1566,6 +1573,8 @@ elif page in {"HTML収集（学習用）", "HTML収集（予想用）"}:
         )
 
     force = st.checkbox("保存済みHTMLを再取得する", value=False)
+    if dataset_type == "historical":
+        st.caption("再取得がオフの場合、結果がDBに登録済みのレースはスキップします。")
     html_storage_path = (
         "data/raw_html/historical/<年>/"
         if dataset_type == "historical"

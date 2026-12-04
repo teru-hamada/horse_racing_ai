@@ -26,11 +26,17 @@ class NetkeibaHtmlCollector(NetkeibaCommon):
         force: bool = False,
         progress_callback=None,
     ) -> dict[str, int]:
-        # force: キャッシュを使わず新規取得するかを指定する。
+        registered_race_ids = frozenset()
+        if dataset_type == "historical" and not force and start_date <= end_date:
+            storage = import_module("src.00_common.storage")
+            registered_race_ids = frozenset(
+                storage.registered_result_race_ids(start_date, end_date)
+            )
         return self._collect_html_date_range(
             start_date=start_date,
             end_date=end_date,
             dataset_type=dataset_type,
             force=force,
             progress_callback=progress_callback,
+            registered_race_ids=registered_race_ids,
         )

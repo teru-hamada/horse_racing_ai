@@ -346,6 +346,22 @@ def race_record_summary(
     }
 
 
+def registered_result_race_ids(start_date: Any, end_date: Any) -> set[str]:
+    with connect() as con:
+        rows = con.execute(
+            """
+            SELECT DISTINCT race_id
+            FROM race_records
+            WHERE dataset_type = 'historical'
+              AND race_date BETWEEN ? AND ?
+              AND finish_position > 0
+              AND isfinite(finish_position)
+            """,
+            [start_date, end_date],
+        ).fetchall()
+    return {race_id for (race_id,) in rows}
+
+
 # 指定種別のレースに存在する開催年の集合を返し、画面の期間選択などに使う。
 def race_record_years(
     dataset_type: str,
