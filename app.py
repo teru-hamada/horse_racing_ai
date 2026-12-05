@@ -1451,6 +1451,13 @@ if page == "ダッシュボード":
 elif page in {"HTML収集（学習用）", "HTML収集（予想用）"}:
     dataset_type = "historical" if page == "HTML収集（学習用）" else "upcoming"
     st.header(page)
+    if dataset_type == "historical":
+        st.markdown(
+            ":red[**通常、HTML収集（学習用）は実行不要です。** "
+            "日次の確定結果更新が非公開リポジトリに反映されていれば、"
+            "［データベース作成］の［非公開リポジトリから過去結果を取り込む（全期間）］"
+            "を実行するだけで、学習用の結果DBを最新化できます。]"
+        )
     st.markdown(
         """
         <style>
