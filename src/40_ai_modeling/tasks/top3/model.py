@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import uuid
 from datetime import datetime
@@ -505,6 +506,7 @@ def _save_prediction_purchase_plan(result, output_dir):
     purchase.select_plan(bets).to_csv(
         output_dir / "recommended_bets.csv", index=False, encoding="utf-8-sig"
     )
+    return odds
 
 
 # 当日以降の結果を特徴量から除いて過去レースを予想し、実着順との比較表と保存先・集計を返す。
@@ -880,7 +882,24 @@ def predict_race_date(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"predictions_{requested_date:%Y-%m-%d}.parquet"
     result.to_parquet(output_path, index=False)
-    _save_prediction_purchase_plan(result, output_dir)
+    odds = _save_prediction_purchase_plan(result, output_dir)
+    logger = logging.getLogger(__name__)
+    try:
+        trial_api = import_module("src.40_ai_modeling.win_ticket_trial")
+        registry = import_module("src.40_ai_modeling.prediction_bundle")
+        with _storage.connect() as connection:
+            selected_rank = registry.trial_ranker(connection)
+        rank_id = selected_rank[0] if selected_rank else None
+        rank_path = PATHS.models / "race_rank" / str(rank_id) / "models.joblib"
+        if selected_rank and not rank_path.is_file():
+            rank_path = Path(selected_rank[1]) / "models.joblib"
+        trial = trial_api.capture(
+            result, odds, historical_records, date_targets, model_id=metrics["model_run_id"],
+            rank_path=rank_path, rank_model_id=rank_id, logger=logger, card_root=PATHS.upcoming_html,
+        )
+        trial.to_csv(output_dir / trial_api.FILE, index=False, encoding="utf-8-sig")
+    except Exception:
+        logger.exception("単勝検証の保存に失敗")
     result.to_csv(
         output_dir / f"predictions_{requested_date:%Y-%m-%d}.csv",
         index=False,

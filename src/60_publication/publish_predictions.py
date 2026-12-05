@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from .static_site import build_prediction_site
+trial_api = import_module('src.40_ai_modeling.win_ticket_trial')
 
 
 # 成果物の検証を終えてから公開先へ反映し、変更した相対パス一覧を返す。
@@ -68,6 +69,14 @@ def prepare_publication(results: Path, site: Path) -> list[str]:
     candidate_keys = set(map(tuple, bets[['race_id', 'bet_type', 'selection']].astype(str).to_numpy()))
     if not set(map(tuple, selected[['race_id', 'bet_type', 'selection']].astype(str).to_numpy())) <= candidate_keys:
         raise ValueError('Purchase tickets are absent from candidates')
+    trial_name = f"{day}_{trial_api.FILE}"
+    existing_trial = site / "predictions" / trial_name
+    trial_source = results / trial_api.FILE
+    if report.get("win_trial_version") and not trial_source.is_file():
+        raise ValueError("単勝検証CSVがありません。")
+    trial_source = existing_trial if existing_trial.is_file() else trial_source
+    trial = trial_api.load(trial_source, predictions)
+    trial_options = {"win_trial": trial} if trial is not None else {}
 
     # Prepare the complete site elsewhere first; failures leave published files alone.
     changed = []
@@ -78,13 +87,18 @@ def prepare_publication(results: Path, site: Path) -> list[str]:
             shutil.copytree(site, staged)
         else:
             staged.mkdir()
-        build_prediction_site(predictions, day, predictions.model_run_id.iloc[0], staged, bet_recommendations=selected)
+        build_prediction_site(predictions, day, predictions.model_run_id.iloc[0], staged,
+                              bet_recommendations=selected, **trial_options)
         export = staged / "predictions"
         predictions.to_csv(export / f"{day}.csv", index=False, encoding="utf-8-sig", lineterminator="\n")
         selected.to_csv(export / f"{day}_bets.csv", index=False, encoding="utf-8-sig", lineterminator="\n")
         bets.to_csv(export / f"{day}_candidates.csv", index=False, encoding="utf-8-sig", lineterminator="\n")
         names = [".nojekyll", "index.html", f"predictions/{day}.html",
                  f"predictions/{day}.csv", f"predictions/{day}_bets.csv", f"predictions/{day}_candidates.csv"]
+        if trial is not None:
+            if not existing_trial.is_file():
+                shutil.copy2(trial_source, export / trial_name)
+            names.append(f"predictions/{trial_name}")
         for name in names:
             source, target = staged / name, site / name
             content = source.read_bytes()

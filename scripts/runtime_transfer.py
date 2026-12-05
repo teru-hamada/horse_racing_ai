@@ -86,6 +86,20 @@ def activate(source: Path, root: Path, *, expected_hashes=None):
                 for name in ('metrics.json', 'manifest.json'):
                     if json.loads((model_root / name).read_text(encoding='utf-8')).get('model_run_id') != model_id:
                         raise ValueError('Model artifacts and bundle model ID differ')
+            rank_id = bundle.get('trial_ranker_id')
+            if rank_id is not None:
+                if not re.fullmatch(r'[A-Za-z0-9_-]+', rank_id):
+                    raise ValueError('Invalid trial model ID')
+                member = 'ranker/models.joblib'
+                with zipfile.ZipFile(staged / 'prediction_bundle/runtime.zip') as archive:
+                    content = archive.read(member)
+                import hashlib
+                if hashlib.sha256(content).hexdigest() != bundle['files'][member]:
+                    raise ValueError('Trial model payload hash mismatch')
+                target = f'models/race_rank/{rank_id}/models.joblib'
+                (staged / target).parent.mkdir(parents=True, exist_ok=True)
+                (staged / target).write_bytes(content)
+                targets.append(target)
             if expected_hashes is not None:
                 current = hashes(root)
                 if current != expected_hashes:

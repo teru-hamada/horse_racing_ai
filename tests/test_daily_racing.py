@@ -135,6 +135,39 @@ def test_frozen_primary_stake_is_used_by_daily_settlement(tmp_path, prior_site):
     assert result['summary']['bet_returns']['recovery_rate'] == 300
 
 
+def test_win_trial_publishes_separate_results(tmp_path, prior_site):
+    import logging
+    day = date(2026, 9, 19)
+    target = prior_site / "predictions"
+    predictions = pd.read_csv(target / f"{day}.csv", dtype={"race_id": str})
+    card = tmp_path / "card.html"
+    card.write_text("<div>14:30発走</div>", encoding="utf-8")
+    odds = pd.DataFrame({
+        "race_id": predictions.race_id, "bet_type": "win", "selection_1": 1, "odds_min": 2.0,
+        "fetched_at": "2026-09-19T04:00:00Z",
+    })
+    frame = daily.trial_api.decide(predictions, odds, model_id="m", card_path=card,
+                                   decision_at="2026-09-19T13:10:00+09:00")
+    saved = target / f"{day}_{daily.trial_api.FILE}"
+    frame.to_csv(saved, index=False)
+    original = saved.read_bytes()
+    output = tmp_path / "run"
+    output.mkdir()
+    result = daily.compare_previous(day, prior_site, output / "comparison", logging.getLogger())
+    assert result["summary"]["bet_returns"]["total_bets"] == 1
+    assert result["summary"]["win_trial_returns"]["top3"]["recovery_rate"] == 300
+    assert result["summary"]["win_trial_returns"]["ranker"]["unavailable"] == 1
+    (output / "daily_report.json").write_text(json.dumps({"status": "ok", "tasks": {
+        "prediction": {"status": "no_races"}, "comparison": {"status": "ok", "race_date": str(day)},
+    }}), encoding="utf-8")
+    assert daily.prepare_daily_publication(output, prior_site)
+    assert saved.read_bytes() == original
+    page = (target / f"{day}.html").read_text(encoding="utf-8")
+    assert "検証用の買い目（単勝最大1点）" in page
+    assert "おすすめ買い目を購入" in page
+    assert (target / f"{day}_{daily.trial_api.RESULT_FILE}").is_file()
+
+
 def test_changed_resolved_plan_blocks_result_publication(tmp_path, prior_site):
     import logging
     output = tmp_path / 'run'

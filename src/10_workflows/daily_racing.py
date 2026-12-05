@@ -30,6 +30,7 @@ withdrawals_without_exposure = _import_module('src.50_result_comparison.predicti
 prepare_publication = _import_module('src.60_publication.publish_predictions').prepare_publication
 check_meeting_day = _import_module('src.20_scrapers_html_collection.race_calendar').check_meeting_day
 build_prediction_site = _import_module('src.60_publication.static_site').build_prediction_site
+trial_api = _import_module('src.40_ai_modeling.win_ticket_trial')
 
 # 日本標準時（UTC+9）。日付判定と公開ページの時刻表示を統一する。
 JST = timezone(timedelta(hours=9))
@@ -46,6 +47,9 @@ def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
     sources = [site / "predictions" / f"{day}.csv", site / "predictions" / f"{day}_bets.csv"]
     if any(not p.is_file() for p in sources):
         raise ValueError("前日の公開済み予想CSVまたは買い目CSVがありません。")
+    trial_name = f"{day}_{trial_api.FILE}"
+    if (site / "predictions" / trial_name).is_file():
+        sources.append(site / "predictions" / trial_name)
     # 照合開始時点の公開済み予想・買い目CSVの指紋。公開前に同じ入力のままか再確認する。
     source_hashes = {p.name: sha256(p) for p in sources}
     for source in sources:
@@ -55,6 +59,8 @@ def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
     if predictions.empty or not pd.to_datetime(predictions.race_date).dt.date.eq(day).all():
         raise ValueError("前日予想の開催日またはデータが不正です。")
     bets = _import_module('src.00_common.purchase_plan').resolve_plan(bets)
+    trial = trial_api.load(output / trial_name, predictions)
+    exposure = pd.concat([bets, trial_api.exposure(trial)], ignore_index=True) if trial is not None else bets
     bets.to_csv(output / 'purchase_plan.csv', index=False, encoding='utf-8-sig')
     collector = DateCollector(logger, output / "discovery")
     try:
@@ -70,7 +76,7 @@ def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
         # race_date: 対象開催日。日別の抽出と過去履歴の境界に使う。
         actual = fetcher.fetch_result_for_comparison(race_id, race_date, force=True)
         expected = predictions[predictions.race_id.eq(race_id)]
-        allowed = withdrawals_without_exposure(actual, expected, bets[bets.race_id.eq(race_id)])
+        allowed = withdrawals_without_exposure(actual, expected, exposure[exposure.race_id.eq(race_id)])
         statuses = validated_result_status(actual, allowed)
         # 公式確定結果に含まれる馬番の集合。
         actual_numbers = set(actual.horse_number)
@@ -88,7 +94,7 @@ def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
             raise ValueError("公式払戻金が不足しています。")
         return actual
     try:
-        comparison, summary = compare_prediction_date(predictions, day, fetch, bets=bets)
+        comparison, summary = compare_prediction_date(predictions, day, fetch, bets=exposure)
     finally:
         fetcher.session.close()
     comparison.to_csv(output / "comparison.csv", index=False, encoding="utf-8-sig")
@@ -100,6 +106,10 @@ def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
     # 照合対象と精算結果がすべて揃い、公開可能と判断できるかのフラグ。
     complete = summary["failed_races"] == 0 and summary["compared_races"] == len(ids)
     complete = complete and not judged.bet_result.eq("未確認").any()
+    if trial is not None:
+        trial_judged, summary["win_trial_returns"] = trial_api.settle(trial, summary)
+        trial_judged.to_csv(output / trial_api.RESULT_FILE, index=False, encoding="utf-8-sig")
+        complete = complete and not trial_judged.bet_result.eq("未確認").any()
     for failure in summary["failures"]:
         logger.warning("結果照合失敗: race_id=%s, %s", failure["race_id"], failure["message"])
     if judged.bet_result.eq("未確認").any():
@@ -187,10 +197,14 @@ def prepare_daily_publication(output: Path, site: Path) -> bool:
             if comparison_report["status"] != "ok":
                 raise ValueError("前日照合が未合格です。")
             day = date.fromisoformat(task["race_date"]).isoformat()
-            if set(comparison_report["source_hashes"]) != {f"{day}.csv", f"{day}_bets.csv"}:
+            trial_name = f"{day}_{trial_api.FILE}"
+            expected_sources = {f"{day}.csv", f"{day}_bets.csv"}
+            if (site / "predictions" / trial_name).is_file():
+                expected_sources.add(trial_name)
+            if set(comparison_report["source_hashes"]) != expected_sources:
                 raise ValueError("照合元のハッシュ情報が不足しています。")
             for name, digest in comparison_report["source_hashes"].items():
-                if name not in {f"{day}.csv", f"{day}_bets.csv"} or sha256(site / "predictions" / name) != digest:
+                if sha256(site / "predictions" / name) != digest or sha256(root / name) != digest:
                     raise ValueError("前日予想が照合開始後に変更されました。再実行してください。")
             predictions = pd.read_csv(root / f"{day}.csv", dtype={"race_id": str, "horse_id": str})
             bets = pd.read_csv(root / f"{day}_bets.csv", dtype={"race_id": str, "selection": str})
@@ -201,11 +215,17 @@ def prepare_daily_publication(output: Path, site: Path) -> bool:
                 bets = _import_module('src.00_common.purchase_plan').validate_plan(
                     pd.read_csv(plan_path, dtype={'race_id': str, 'selection': str}))
             comparison = pd.read_csv(root / "comparison.csv", dtype={"race_id": str, "horse_id": str})
+            trial = trial_api.load(root / trial_name, predictions)
+            trial_options = {"win_trial": trial} if trial is not None else {}
             build_prediction_site(predictions, day, predictions.model_run_id.iloc[0], staged,
                                   comparison=comparison, comparison_summary=comparison_report["summary"],
-                                  bet_recommendations=bets)
+                                  bet_recommendations=bets, **trial_options)
             for source, target in (("comparison.csv", f"{day}_comparison.csv"), ("bets_results.csv", f"{day}_bets_results.csv")):
                 shutil.copy2(root / source, staged / "predictions" / target)
+            if trial is not None:
+                trial_judged, _ = trial_api.settle(trial, comparison_report["summary"])
+                trial_judged.to_csv(staged / "predictions" / f"{day}_{trial_api.RESULT_FILE}",
+                                    index=False, encoding="utf-8-sig")
         pattern = '<p class="meta">生成日時: [^<]*</p>'.encode("utf-8")
         for source in staged.rglob("*"):
             # 最新版の必須成果物が欠けた場合は、古いモデルへ自動切替せず不足を通知する。

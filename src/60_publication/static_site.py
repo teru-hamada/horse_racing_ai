@@ -13,6 +13,7 @@ import re
 import pandas as pd
 
 compare_recommended_bets = _import_module('src.50_result_comparison.prediction_comparison').compare_recommended_bets
+trial_api = _import_module('src.40_ai_modeling.win_ticket_trial')
 # 完走・取消・除外・中止などの内部状態と日本語表示の対応。
 RESULT_STATUS_LABELS = _import_module('src.50_result_comparison.prediction_comparison').RESULT_STATUS_LABELS
 format_display_top3_probability = _import_module(
@@ -163,6 +164,7 @@ def build_prediction_site(
     comparison: pd.DataFrame | None = None,
     comparison_summary: dict[str, object] | None = None,
     bet_recommendations: pd.DataFrame | None = None,
+    win_trial: pd.DataFrame | None = None,
 ) -> Path:
     """Write a dependency-free GitHub Pages site for one prediction date."""
 
@@ -204,6 +206,9 @@ def build_prediction_site(
         if column not in page_predictions.columns:
             page_predictions[column] = pd.NA
 
+    trial_rows, trial_totals = win_trial, {}
+    if win_trial is not None and has_comparison:
+        trial_rows, trial_totals = trial_api.settle(win_trial, comparison_summary or {})
     race_sections = []
     # レース単位で処理し、別レースの馬番や払戻金を混ぜない。
     for race_id, race in page_predictions.groupby("race_id", sort=False):
@@ -294,9 +299,30 @@ def build_prediction_site(
                     '推定回収率110%以上かつ券種別最低的中確率を満たす候補から、'
                     '複勝・ワイドを優先。範囲オッズは下限値を使用しています。</p></section>'
                 )
+        trial_block = ""
+        if trial_rows is not None:
+            items = []
+            for ticket in trial_rows.loc[trial_rows.race_id.astype(str).eq(str(race_id))].itertuples():
+                label = trial_api.VARIANTS[ticket.variant]
+                if ticket.status == "selected":
+                    detail = (
+                        f"馬番 {_text(ticket.selection)}・100円・"
+                        f"勝率 {ticket.estimated_probability:.1%}・{ticket.odds_used:.1f}倍・"
+                        f"推定回収率 {ticket.recovery_rate_percent:.1f}%"
+                    )
+                    if has_comparison:
+                        detail += f"・{_text(ticket.bet_result)} / 払戻 {_number(ticket.payout_yen, 0)}円"
+                else:
+                    detail = f"{trial_api.STATUS[ticket.status]}（{_text(ticket.reason)}）"
+                items.append(f"<li>{_text(label)} — {detail}</li>")
+            trial_block = (
+                '<section class="bets"><strong>検証用の買い目（単勝最大1点）</strong>'
+                '<p class="bets-note">発走前に固定した想定購入。基準は推定回収率115%以上。</p><ul>'
+                + "".join(items) + "</ul></section>"
+            )
         race_sections.append(
             f'<details class="{race_class}"><summary>{_text(first["course_name"])} {race_number}R {_text(first["race_name"])}</summary>'
-            f'<div class="race-content">{bet_block}'
+            f'<div class="race-content">{bet_block}{trial_block}'
             '<table><thead><tr><th>予測</th><th>馬番</th><th>馬名</th><th>3着以内確率</th>'
             + ('<th>実着順</th><th>判定</th>' if has_comparison else '')
             + '<th>オッズ</th><th>期待値指数</th><th>騎手</th></tr></thead>'
@@ -343,6 +369,21 @@ def build_prediction_site(
                     f'的中 {returns["hit_bets"]} 点・払戻 {returns["payout"]:,.0f}円・'
                     f'回収率 {returns["recovery_rate"]:.1f}%（JRA公式払戻金）</span>'
                 )
+        trial_return_text = ""
+        for variant, returns in trial_totals.items():
+            rate = returns["recovery_rate"]
+            rate_text = f"{rate:.1f}%" if rate is not None else "対象なし" if not returns["total_bets"] else "集計中"
+            profit = returns["profit"]
+            without_best = returns["without_best_return"]
+            extra = f"・損益 {profit:+,.0f}円" if profit is not None and returns["total_bets"] else ""
+            if without_best is not None:
+                extra += f"・最高払戻1件を除く回収率 {without_best:.1f}%"
+            trial_return_text += (
+                f'<span>検証 {_text(trial_api.VARIANTS[variant])}・'
+                f'{returns["total_bets"]}点・的中 {returns["hit_bets"]}点・返還 {returns["refund_bets"]}点・'
+                f'購入 {returns["purchase"]:,}円・払戻 {returns["payout"]:,.0f}円・'
+                f'回収率 {rate_text}{extra}・見送り {returns["skipped"]}件・データ不足 {returns["unavailable"]}件</span>'
+            )
         comparison_block = (
             '<section class="comparison-summary" '
             f'data-comparison-status="{comparison_status}">'
@@ -351,7 +392,7 @@ def build_prediction_site(
             f'{_text(summary.get("requested_races", 0))} レース</span>'
             f'<span>予測上位3頭の的中: {_text(summary.get("top3_hit_count", 0))} 頭</span>'
             f'<span>上位3頭完全的中: {_text(summary.get("perfect_top3_races", 0))} レース</span>'
-            f'{bet_return_text}'
+            f'{bet_return_text}{trial_return_text}'
             f'{failure_text}</section>'
         )
     # この生成runで共通に付与する生成日時。行ごとにばらつかせない。

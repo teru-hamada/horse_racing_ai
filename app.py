@@ -37,6 +37,8 @@ from src.public_api import (
     compare_prediction_date,
     compare_recommended_bets,
     load_saved_purchase_plan,
+    win_ticket_trial,
+    purchase_return_summary,
     RESULT_STATUS_LABELS,
     predict_historical_race,
     predict_race_date,
@@ -2701,6 +2703,40 @@ def _require_private_sync_idle():
         raise RuntimeError("実行中の収集・DB・特徴量処理が終わってから同期してください。")
 
 
+def _show_win_trial(trial, summaries=None):
+    rows = trial.copy()
+    rows["variant"] = rows.variant.map(win_ticket_trial.VARIANTS)
+    rows["status"] = rows.status.map(win_ticket_trial.STATUS)
+    rows["estimated_probability"] = rows.estimated_probability.map(
+        lambda p: f"{p:.1%}" if pd.notna(p) else "—"
+    )
+    rows["recovery_rate_percent"] = rows.recovery_rate_percent.map(
+        lambda rate: f"{rate:.1f}%" if pd.notna(rate) else "—"
+    )
+    columns = {
+        "race_id": "レースID", "variant": "検証案", "status": "判定", "selection": "馬番",
+        "estimated_probability": "1着確率", "odds_used": "単勝オッズ",
+        "recovery_rate_percent": "推定回収率", "reason": "理由",
+        "bet_result": "的中結果", "payout_yen": "払戻・返還（円）",
+    }
+    st.dataframe(rows[[column for column in columns if column in rows]].rename(columns=columns), hide_index=True)
+    if summaries:
+        summary_rows = []
+        for variant, summary in summaries.items():
+            rate = summary["recovery_rate"]
+            robust = summary["without_best_return"]
+            summary_rows.append({
+                "検証案": win_ticket_trial.VARIANTS[variant],
+                "購入点数": summary["total_bets"], "的中": summary["hit_bets"],
+                "返還": summary["refund_bets"], "購入額（円）": summary["purchase"],
+                "払戻・返還（円）": summary["payout"], "損益（円）": summary["profit"],
+                "回収率": f"{rate:.1f}%" if rate is not None else "—",
+                "最高払戻の1件を除いた回収率": f"{robust:.1f}%" if robust is not None else "—",
+                "見送り": summary["skipped"], "データ不足": summary["unavailable"],
+            })
+        st.dataframe(pd.DataFrame(summary_rows), hide_index=True)
+
+
 # 画面切替: 'モデル学習'。選択された画面の入力・処理・結果表示を構築する。
 if page == "モデル学習":
     st.divider()
@@ -3230,6 +3266,7 @@ elif page == "レース予想":
                             )
                         # 予想時に固定した購入対象を使い、再取得オッズで選び直さない。
                         site_bet_recommendations = load_saved_purchase_plan(output_path)
+                        trial = win_ticket_trial.load(output_path.parent / win_ticket_trial.FILE, result)
                         page_path = None
                         try:
                             # 予想結果と買い目から公開用の静的HTMLを生成し、生成先を受け取る。
@@ -3239,6 +3276,7 @@ elif page == "レース予想":
                                 str(model_id),
                                 PATHS.root / "docs",
                                 bet_recommendations=site_bet_recommendations,
+                                win_trial=trial,
                             )
                         # 処理エラーを画面へ表示し、失敗理由を確認できるようにする。
                         except Exception as site_exc:
@@ -3434,6 +3472,15 @@ elif page == "レース予想":
                             "オッズはモデルの特徴量には追加していません。"
                         )
 
+                    trial_path = Path(latest_prediction["output_path"]).parent / win_ticket_trial.FILE
+                    trial = win_ticket_trial.load(trial_path, result)
+                    st.subheader("検証用の買い目（単勝最大1点）")
+                    if trial is None:
+                        st.info("この予想には単勝検証の記録がありません。")
+                    else:
+                        st.caption("推定回収率115%以上から各案1点・100円を想定して検証します。")
+                        _show_win_trial(trial)
+
                     # 「この日の全レースを確定結果と比較」が押された実行回だけ、以下の操作を行う。
                     if st.button(
                         "この日の全レースを確定結果と比較",
@@ -3459,8 +3506,13 @@ elif page == "レース予想":
                                             force=True,
                                         )
                                     ),
-                                    bets=recommendations,
+                                    bets=pd.concat([recommendations, win_ticket_trial.exposure(trial)], ignore_index=True)
+                                    if trial is not None else recommendations,
                                 )
+                            if trial is not None:
+                                trial_judged, _ = win_ticket_trial.settle(trial, comparison_summary)
+                                trial_judged.to_csv(trial_path.with_name(win_ticket_trial.RESULT_FILE),
+                                                    index=False, encoding="utf-8-sig")
                             comparison_page_path = None
                             try:
                                 comparison_bets = recommendations.copy()
@@ -3473,6 +3525,7 @@ elif page == "レース予想":
                                     comparison=comparison,
                                     comparison_summary=comparison_summary,
                                     bet_recommendations=comparison_bets,
+                                    win_trial=trial,
                                 )
                             # 処理エラーを画面へ表示し、失敗理由を確認できるようにする。
                             except Exception as site_exc:
@@ -3488,6 +3541,7 @@ elif page == "レース予想":
                             st.session_state["latest_prediction_comparison"] = {
                                 "race_date": selected_prediction_date,
                                 "model_id": str(model_id),
+                                "output_path": latest_prediction["output_path"],
                                 "result": comparison,
                                 "summary": comparison_summary,
                                 "bets": compare_recommended_bets(
@@ -3518,6 +3572,7 @@ elif page == "レース予想":
                         and comparison_state.get("race_date")
                         == selected_prediction_date
                         and comparison_state.get("model_id") == str(model_id)
+                        and comparison_state.get("output_path") == latest_prediction["output_path"]
                     ):
                         comparison_summary = comparison_state["summary"]
                         compared_bets = comparison_state.get("bets", pd.DataFrame())
@@ -3542,6 +3597,14 @@ elif page == "レース予想":
                                 hide_index=True,
                             )
                             st.caption("公式払戻・返還情報で判定しています。返還は100円当たり100円、情報を取得できない券種は未確認です。")
+                        if not compared_bets.empty:
+                            normal = purchase_return_summary(compared_bets)
+                            rate = normal["recovery_rate"]
+                            st.write(f"通常の回収率 {f'{rate:.1f}%' if rate is not None else '集計中'}")
+                        if trial is not None:
+                            trial_judged, trial_summary = win_ticket_trial.settle(trial, comparison_summary)
+                            st.subheader("検証用の買い目の的中結果")
+                            _show_win_trial(trial_judged, trial_summary)
                         metric1, metric2, metric3, metric4 = st.columns(4)
                         metric1.metric(
                             "比較完了レース",

@@ -23,6 +23,7 @@ from .race_prediction import run_prediction
 
 DateCollector = _import_module('src.20_scrapers_html_collection.date_collector').DateCollector
 build_prediction_site = _import_module('src.60_publication.static_site').build_prediction_site
+win_trial = _import_module('src.40_ai_modeling.win_ticket_trial')
 
 
 # 内側の各レースがActionsサマリーへ大量出力しないよう、一時的に環境変数を外して最後に戻す。
@@ -84,7 +85,7 @@ def run_date(bundle: Path, output: Path, race_date: date, *, calibration_method:
     handlers = [logging.FileHandler(output / "date.log", encoding="utf-8"), logging.StreamHandler()]
     for handler in handlers:
         logger.addHandler(handler)
-    predictions, bets, purchase_plans = [], [], []
+    predictions, bets, purchase_plans, trials = [], [], [], []
     save_progress(output, report)
     try:
         collector = DateCollector(logger, output / "discovery")
@@ -119,6 +120,9 @@ def run_date(bundle: Path, output: Path, race_date: date, *, calibration_method:
                     purchase_plans.append(purchase.adopt_saved_plan(plan) if plan_path.exists() else purchase.resolve_plan(plan))
                     predictions.append(race_predictions)
                     bets.append(race_bets)
+                    trial = win_trial.load(directory / win_trial.FILE, race_predictions)
+                    if trial is not None:
+                        trials.append(trial)
             # 処理失敗の原因をレポートへ残す。成功扱いや開催なしへの置き換えは行わない。
             except Exception as exc:
                 logger.exception("レース処理失敗: %s", race_id)
@@ -138,8 +142,20 @@ def run_date(bundle: Path, output: Path, race_date: date, *, calibration_method:
             combined_plan = pd.concat(purchase_plans, ignore_index=True)
             combined_plan.to_csv(output / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
             report['purchase_plan_version'] = 1
+            trial_options = {}
+            if trials:
+                by_race = pd.concat(trials, ignore_index=True)
+                missing = combined.loc[~combined.race_id.isin(by_race.race_id)]
+                if not missing.empty:
+                    unavailable_odds = pd.DataFrame(columns=["race_id", "bet_type", "selection_1", "odds_min"])
+                    by_race = pd.concat([by_race, win_trial.decide(
+                        missing, unavailable_odds, model_id=combined.model_run_id.iloc[0],
+                    )], ignore_index=True)
+                by_race.to_csv(output / win_trial.FILE, index=False, encoding="utf-8-sig")
+                report["win_trial_version"] = 1
+                trial_options["win_trial"] = by_race
             build_prediction_site(combined, race_date, combined.model_run_id.iloc[0],
-                                  output / "preview", bet_recommendations=combined_plan)
+                                  output / "preview", bet_recommendations=combined_plan, **trial_options)
     # 処理失敗の原因をレポートへ残す。成功扱いや開催なしへの置き換えは行わない。
     except Exception as exc:
         report.update(status="error", error=str(exc))

@@ -263,7 +263,7 @@ def train_registered_ranker(history, config, log, progress, *, with_pace, valida
     return metrics
 
 
-def predict_experiment(bundle_path: Path, history, entries):
+def predict_experiment(bundle_path: Path, history, entries, *, feature_database=None):
     # ローカルの学習コマンドで生成した成果物を読み込む。
     bundle = joblib.load(bundle_path)
     missing = set(ENTRY_COLUMNS).difference(entries.columns)
@@ -273,7 +273,7 @@ def predict_experiment(bundle_path: Path, history, entries):
     if dates.isna().any() or dates.nunique() != 1 or dates.le(bundle["trained_through"]).any():
         raise ValueError("Provide one race day after training and calibration")
     prior_history = history.loc[pd.to_datetime(history.race_date).lt(dates.iloc[0])]
-    featured = build_top3_prediction_features(prior_history, entries)
+    featured = build_top3_prediction_features(prior_history, entries, feature_database=feature_database)
     generator = RacePaceGenerator()
     if generator.identifier in bundle.get("feature_sets", ()):
         pace = generator.transform(entries, prior_history, FeatureContext(generator.name, generator.version))

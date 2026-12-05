@@ -28,6 +28,11 @@ MODEL_FILES = ("model.pt", "preprocessor.joblib", "metrics.json", "manifest.json
 # ZIPに存在してよいファイル名の集合。展開前に過不足と重複を検査する。
 MEMBERS = {"racing.duckdb", "features.duckdb", *(f"model/{name}" for name in MODEL_FILES)}
 CALIBRATED_MEMBERS = MEMBERS | {"model/calibration.json"}
+RANK_MEMBER = "ranker/models.joblib"
+BUNDLE_FORMATS = {
+    1: MEMBERS, 2: CALIBRATED_MEMBERS,
+    3: MEMBERS | {RANK_MEMBER}, 4: CALIBRATED_MEMBERS | {RANK_MEMBER},
+}
 # 実行環境を固定・確認するライブラリ名の一覧。
 PACKAGES = ("numpy", "pandas", "requests", "beautifulsoup4", "lxml", "duckdb",
             "pyarrow", "torch", "scikit-learn", "joblib")
@@ -59,6 +64,20 @@ def latest_model(connection) -> dict:
     return {"model_id": model_id, "created_at": str(created_at), "model_path": model_path}
 
 
+def trial_ranker(connection):
+    """Keep the first pace ranker as the reference throughout this trial."""
+    if "feature_version" not in {column[1] for column in connection.execute("PRAGMA table_info('model_runs')").fetchall()}:
+        return None
+    row = connection.execute(
+        "SELECT model_run_id, model_path FROM model_runs "
+        "WHERE status = 'completed' AND task_name = 'race_rank' AND feature_version LIKE '%race_pace:1.0.0%' "
+        "ORDER BY created_at ASC NULLS LAST, model_run_id ASC LIMIT 1"
+    ).fetchone()
+    if row and not re.fullmatch(r"[A-Za-z0-9_-]+", row[0]):
+        raise ValueError("Invalid trial model ID")
+    return row
+
+
 # 元DBを読み取り専用で開き、必要な表とモデルを作業領域へ複製してから4つの配布ファイルへ反映する。
 def export_bundle(output: Path, *, paths=None) -> dict:
     paths = paths or PATHS
@@ -85,6 +104,19 @@ def export_bundle(output: Path, *, paths=None) -> dict:
         members = CALIBRATED_MEMBERS if calibration_path.exists() else MEMBERS
         if calibration_path.exists():
             shutil.copy2(calibration_path, stage / "model/calibration.json")
+        registered_ranker = trial_ranker(racing)
+        rank_id = None
+        if registered_ranker:
+            rank_id, rank_path = registered_ranker
+            rank_source = Path(rank_path) / "models.joblib"
+            if not rank_source.is_file():
+                rank_source = paths.models / "race_rank" / rank_id / "models.joblib"
+            if rank_source.is_file():
+                (stage / "ranker").mkdir()
+                shutil.copy2(rank_source, stage / RANK_MEMBER)
+                members = members | {RANK_MEMBER}
+            else:
+                rank_id = None
         load_calibration(stage / "model", metrics)
         model_manifest = json.loads((stage / "model/manifest.json").read_text(encoding="utf-8"))
         if any(item.get("model_run_id") != selected["model_id"] for item in (metrics, model_manifest)):
@@ -120,7 +152,7 @@ def export_bundle(output: Path, *, paths=None) -> dict:
             for name in sorted(members):
                 archive.write(stage / name, name)
         manifest = {
-            "format": 2 if members == CALIBRATED_MEMBERS else 1,
+            "format": next(version for version, files in BUNDLE_FORMATS.items() if members == files),
             "exported_at": datetime.now(timezone.utc).isoformat(),
             "python_version": python_version,
             "model_id": selected["model_id"], "model_created_at": selected["created_at"],
@@ -130,6 +162,8 @@ def export_bundle(output: Path, *, paths=None) -> dict:
             "requirements_sha256": sha256(stage / "requirements.txt"),
             "archive_bytes": (stage / "runtime.zip").stat().st_size,
         }
+        if rank_id:
+            manifest["trial_ranker_id"] = rank_id
         (stage / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         for name in ("runtime.zip", "requirements.txt", "manifest.json", ".python-version"):
             (stage / name).replace(output / name)
@@ -141,7 +175,7 @@ def unpack_bundle(bundle: Path, output: Path) -> dict:
     # bundle: runtime.zipとmanifestなどがある配布用バンドルのディレクトリ。
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     # 対応する形式と収録ファイル一覧を確認し、未知の構成を展開しない。
-    members = {1: MEMBERS, 2: CALIBRATED_MEMBERS}.get(manifest.get("format"))
+    members = BUNDLE_FORMATS.get(manifest.get("format"))
     if members is None or set(manifest["files"]) != members:
         raise ValueError("Unsupported bundle manifest")
     for name, key in (("runtime.zip", "archive_sha256"), ("requirements.txt", "requirements_sha256")):
@@ -163,6 +197,12 @@ def unpack_bundle(bundle: Path, output: Path) -> dict:
                 raise ValueError(f"Payload hash mismatch: {name}")
     with duckdb.connect(str(output / "racing.duckdb"), read_only=True) as con:
         selected = latest_model(con)
+        if RANK_MEMBER in members:
+            registered_ranker = trial_ranker(con)
+            if not registered_ranker or registered_ranker[0] != manifest.get("trial_ranker_id"):
+                raise ValueError("Trial ranker registry does not match bundle")
+        elif manifest.get("trial_ranker_id"):
+            raise ValueError("Trial ranker payload is missing")
     metrics = json.loads((output / "model/metrics.json").read_text(encoding="utf-8"))
     load_calibration(output / "model", metrics)
     model_manifest = json.loads((output / "model/manifest.json").read_text(encoding="utf-8"))

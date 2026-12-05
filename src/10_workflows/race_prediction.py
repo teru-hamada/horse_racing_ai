@@ -34,6 +34,7 @@ unpack_bundle = _import_module('src.40_ai_modeling.prediction_bundle').unpack_bu
 build_prediction_site = _import_module('src.60_publication.static_site').build_prediction_site
 
 storage = import_module("src.00_common.storage")
+win_trial = import_module("src.40_ai_modeling.win_ticket_trial")
 
 
 # 行数だけでなくレースID・馬ID・馬番の集合も照合し、確率のNaN・無限大・範囲外を拒否する。
@@ -211,7 +212,21 @@ def run_prediction(bundle: Path, output: Path, race_date: date | None = None,
         report['purchase_plan_version'] = 1
         report['recommended_rows'] = len(selected)
         report["betting_status"] = "ok"
-        build_prediction_site(predictions, race_date, report["model_id"], output / "preview", bet_recommendations=selected)
+        trial_options = {}
+        if replay is None:
+            try:
+                trial = win_trial.capture(
+                    predictions, odds, history, card, model_id=report["model_id"],
+                    rank_path=output / "work/ranker/models.joblib", rank_model_id=manifest.get("trial_ranker_id"),
+                    logger=logger, card_path=output / "fetch/card.html",
+                    feature_database=output / "work/features.duckdb",
+                )
+                trial.to_csv(output / win_trial.FILE, index=False, encoding="utf-8-sig")
+                trial_options["win_trial"] = trial
+            except Exception:
+                logger.exception("単勝検証の保存に失敗")
+        build_prediction_site(predictions, race_date, report["model_id"], output / "preview",
+                              bet_recommendations=selected, **trial_options)
         report.update(prediction_rows=len(predictions), matched_win_runners=len(joined), bet_rows=len(bets),
                       bet_note="推奨条件を満たす買い目なし" if bets.empty else "計算成功", status="ok")
         # 保存済み入力での再現モード。元成果物の整合性確認や結果比較を行う。
