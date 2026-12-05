@@ -2,6 +2,7 @@
 from importlib import import_module
 import io
 import json
+from pathlib import Path
 import shutil
 
 import pytest
@@ -34,8 +35,11 @@ def test_save_only_pushes_new_candidate_branch_without_mutating_source(tmp_path,
     before = sync.runtime_transfer.hashes(root)
     monkeypatch.setattr(sync, 'repository_info', lambda *a, **k: {'commit': 'a' * 40})
     modeling = import_module('src.40_ai_modeling.prediction_bundle')
-    monkeypatch.setattr(modeling, 'export_bundle', lambda output, **k:
-                        shutil.copytree(root / 'prediction_bundle', output))
+    def export_bundle(output, **kwargs):
+        shutil.copytree(root / 'prediction_bundle', output)
+        return {'model_id': 'test-model'}
+
+    monkeypatch.setattr(modeling, 'export_bundle', export_bundle)
     commands = []
 
     def git(args, **kwargs):
@@ -49,7 +53,25 @@ def test_save_only_pushes_new_candidate_branch_without_mutating_source(tmp_path,
         return ''
 
     monkeypatch.setattr(sync, '_git', git)
-    result = sync.save_snapshot('example/private', 'a' * 40, paths=paths)
+    rename = Path.rename
+
+    def reject_restore_rename(path, destination):
+        if path.name == 'restored':
+            raise PermissionError('WinError 5: restore directory move denied')
+        return rename(path, destination)
+
+    verified = []
+
+    def verify(path):
+        assert not commands
+        assert (path / 'data/racing.duckdb').read_bytes() == b'current DB'
+        verified.append(path)
+
+    monkeypatch.setattr(Path, 'rename', reject_restore_rename)
+    verifier = import_module('scripts.verify_private_runtime')
+    monkeypatch.setattr(verifier, 'main', verify)
+    result = sync.save_snapshot('example/private', 'a' * 40, paths=paths, verify=True)
+    assert len(verified) == 1 and not verified[0].exists()
     pushes = [args for args in commands if args[0] == 'push']
     assert len(pushes) == 1
     assert pushes[0][2].startswith('HEAD:refs/heads/snapshots/gui-')

@@ -6,6 +6,7 @@ Only the Python standard library is required, including on Actions before pip.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -103,13 +104,12 @@ def prepare(source: Path, destination: Path, *, part_bytes=PART_BYTES) -> dict:
     return manifest
 
 
-def restore(source: Path, destination: Path) -> dict:
-    source, destination = source.resolve(), destination.resolve()
-    if destination.exists() or destination == ROOT:
-        raise ValueError('Restore requires a new directory; live databases are not overwritten')
+@contextmanager
+def verified_restore(source: Path, staging_parent: Path):
+    """Provide a temporary, validated copy without moving the directory."""
+    source = source.resolve()
     manifest = inspect_manifest(source)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.restore-stage-') as temporary:
+    with tempfile.TemporaryDirectory(dir=staging_parent, prefix='.restore-stage-') as temporary:
         temporary = Path(temporary)
         archive_path = temporary / 'payload.zip'
         archive_hash = hashlib.sha256()
@@ -144,6 +144,15 @@ def restore(source: Path, destination: Path) -> dict:
                 if target.stat().st_size != item['bytes'] or digest(target) != item['sha256']:
                     raise ValueError('Restored file hash mismatch')
         validate(stage, enforce_git_limit=False)
+        yield stage, manifest
+
+
+def restore(source: Path, destination: Path) -> dict:
+    destination = destination.resolve()
+    if destination.exists() or destination == ROOT:
+        raise ValueError('Restore requires a new directory; live databases are not overwritten')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with verified_restore(source, destination.parent) as (stage, manifest):
         stage.rename(destination)
     return manifest
 

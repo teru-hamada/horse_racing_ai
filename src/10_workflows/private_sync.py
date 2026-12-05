@@ -92,9 +92,8 @@ def save_snapshot(repository, expected_base, *, paths, check_idle=lambda: None, 
             if verify:
                 from scripts import verify_private_runtime
 
-                verified = temporary / 'verified'
-                runtime_transfer.materialize(repository_path, verified)
-                verify_private_runtime.main(verified)
+                with private_snapshot.verified_restore(repository_path, temporary) as (verified, _):
+                    verify_private_runtime.main(verified)
             branch = 'snapshots/gui-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6]
             _git(['init', '-b', branch], cwd=repository_path)
             for key in ('user.name', 'user.email'):
