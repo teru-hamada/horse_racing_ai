@@ -83,6 +83,7 @@ def test_static_prediction_site_includes_top_three_bets(tmp_path):
         "course_name": "中山", "horse_number": 1, "horse_name": "馬1",
         "jockey_name": "騎手", "prediction_rank": 1,
         "top3_probability": 0.7, "odds": 2.0, "expected_value_index": 1.4,
+        "calibration_class_weight_probability": 0.4,
     }])
     bets = pd.DataFrame([
         {
@@ -105,6 +106,9 @@ def test_static_prediction_site_includes_top_three_bets(tmp_path):
     assert ".bets{width:max-content;min-width:100%" in html
     assert "AIおすすめ買い目 上位3つ" in html
     assert "推定的中確率" in html
+    assert '<td class="prob">40.0%（重み付け補正）</td>' in html
+    assert "<td>60.0%</td>" in html
+    assert predictions.loc[0, "top3_probability"] == 0.7
     assert html.count("100円当たり期待損益") == 1
     assert "<td>4</td>" not in html
 

@@ -31,6 +31,7 @@ from src.public_api import (
     model_runs,
     PATHS,
     build_prediction_site,
+    format_display_top3_probability,
     latest_prediction_file,
     prediction_date_status,
     compare_prediction_date,
@@ -129,6 +130,18 @@ st.markdown(
 # Streamlitのセッション状態にUIログを保持するための初期化
 if "ui_logs" not in st.session_state:
     st.session_state.ui_logs = []
+
+def _display_top3_probabilities(frame: pd.DataFrame) -> pd.Series:
+    probabilities = frame["top3_probability"]
+    corrected = frame.get("calibration_class_weight_probability")
+    if corrected is None:
+        return probabilities.map(format_display_top3_probability)
+    return pd.Series(
+        [format_display_top3_probability(raw, weighted) for raw, weighted in zip(probabilities, corrected)],
+        index=frame.index,
+        dtype="object",
+    )
+
 
 # _PREDICTION_COLUMN_LABELSは、予測結果のデータフレームの列名と日本語ラベルの対応を定義する辞書です。
 _PREDICTION_COLUMN_LABELS = {
@@ -3227,9 +3240,7 @@ elif page == "レース予想":
                     # 各レースの予測上位3頭を抽出し、予想一覧の表示対象にする。
                     top3_list = result[result["prediction_rank"] <= 3].copy()
                     display = top3_list.copy()
-                    display["top3_probability"] = display["top3_probability"].map(
-                        lambda value: f"{value:.1%}"
-                    )
+                    display["top3_probability"] = _display_top3_probabilities(display)
                     display["expected_value_index"] = display[
                         "expected_value_index"
                     ].map(lambda value: f"{value:.2f}" if pd.notna(value) else "-")
@@ -3247,9 +3258,7 @@ elif page == "レース予想":
                     )
                     with st.expander("全出走馬の予想を見る"):
                         full_display = result.copy()
-                        full_display["top3_probability"] = full_display[
-                            "top3_probability"
-                        ].map(lambda value: f"{value:.1%}")
+                        full_display["top3_probability"] = _display_top3_probabilities(full_display)
                         full_display["expected_value_index"] = full_display[
                             "expected_value_index"
                         ].map(lambda value: f"{value:.2f}" if pd.notna(value) else "-")
@@ -3492,9 +3501,9 @@ elif page == "レース予想":
                             # 結果ステータス列がある場合だけ、内部の状態コードを表示ラベルへ変換する。
                             if "result_status" in comparison_display:
                                 comparison_display["result_status"] = comparison_display["result_status"].map(RESULT_STATUS_LABELS)
-                            comparison_display["top3_probability"] = comparison_display[
-                                "top3_probability"
-                            ].map(lambda value: f"{value:.1%}")
+                            comparison_display["top3_probability"] = _display_top3_probabilities(
+                                comparison_display
+                            )
                             comparison_display["expected_value_index"] = comparison_display[
                                 "expected_value_index"
                             ].map(lambda value: f"{value:.2f}" if pd.notna(value) else "-")
@@ -3662,10 +3671,7 @@ elif page == "レース予想":
                     )
 
                     display = result.copy()
-                    display["top3_probability"] = (
-                        display["top3_probability"]
-                        .map(lambda x: f"{x:.1%}")
-                    )
+                    display["top3_probability"] = _display_top3_probabilities(display)
                     display["expected_value_index"] = (
                         display["expected_value_index"]
                         .map(

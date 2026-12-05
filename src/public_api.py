@@ -6,6 +6,10 @@
 
 from importlib import import_module
 
+format_display_top3_probability = import_module(
+    'src.40_ai_modeling.common.calibration'
+).format_display_top3_probability
+
 _private_sync = import_module('src.10_workflows.private_sync')
 private_repository_info = _private_sync.repository_info
 apply_latest_model_to_daily_prediction = _private_sync.apply_latest_model_to_daily_prediction

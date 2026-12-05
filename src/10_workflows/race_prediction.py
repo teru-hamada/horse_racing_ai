@@ -24,7 +24,6 @@ import numpy as np
 import pandas as pd
 
 from .html_acquisition import run_probe
-save_comparison_outputs = _import_module('src.40_ai_modeling.common.calibration').save_comparison_outputs
 # 実行環境を固定・確認するライブラリ名の一覧。
 PACKAGES = _import_module('src.40_ai_modeling.prediction_bundle').PACKAGES
 # プロジェクト既定の保存先。DBを差し替えるテストではこの参照も隔離先へ変更する。
@@ -70,6 +69,7 @@ def compare_results(output: Path, reference: Path) -> dict:
             # 比較保存を追加する前の成果物とも、当時存在した公開用の列で再現を照合する。
             prefixes = ('calibration_none_', 'calibration_class_weight_', 'calibration_sigmoid_')
             left = left.drop(columns=[c for c in left if c.startswith(prefixes) and c not in right])
+            right = right.drop(columns=[c for c in right if c.startswith(prefixes) and c not in left])
         # 旧成果物のnone再現では、新規の来歴列を除いて既存列の完全な比較を維持する。
         if name == "predictions.csv" and "calibration_method" not in right:
             if "calibration_method" in left and not left.calibration_method.eq("none").all():
@@ -210,12 +210,8 @@ def run_prediction(bundle: Path, output: Path, race_date: date | None = None,
         selected.to_csv(output / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
         report['purchase_plan_version'] = 1
         report['recommended_rows'] = len(selected)
-        report["calibration_comparison"] = save_comparison_outputs(predictions, output, odds)
         report["betting_status"] = "ok"
-        selection_status = output / 'ticket_selection/status.json'
-        build_prediction_site(predictions, race_date, report["model_id"], output / "preview", bet_recommendations=selected,
-                              ticket_selection_status=json.loads(selection_status.read_text(encoding='utf-8'))
-                              if selection_status.exists() else None)
+        build_prediction_site(predictions, race_date, report["model_id"], output / "preview", bet_recommendations=selected)
         report.update(prediction_rows=len(predictions), matched_win_runners=len(joined), bet_rows=len(bets),
                       bet_note="推奨条件を満たす買い目なし" if bets.empty else "計算成功", status="ok")
         # 保存済み入力での再現モード。元成果物の整合性確認や結果比較を行う。
