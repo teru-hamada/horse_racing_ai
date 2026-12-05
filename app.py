@@ -82,6 +82,7 @@ from src.public_api import (
     calculate_bet_recommendations,
     private_repository_info,
     save_private_snapshot,
+    apply_latest_model_to_daily_prediction,
     restore_private_snapshot,
     list_pending_database_syncs,
     retry_database_sync,
@@ -2618,6 +2619,13 @@ elif page == "モデル学習":
             logger.exception(f"学習失敗: {exc}")
             st.exception(exc)
 
+def _require_private_sync_idle():
+    groups = (list_jobs(), list_database_jobs(), list_feature_generation_jobs(),
+              list_speed_index_jobs(), list_recent_speed_jobs(), list_race_entry_jobs())
+    if any(job["status"] in {"running", "cancelling"} for jobs in groups for job in jobs):
+        raise RuntimeError("実行中の収集・DB・特徴量処理が終わってから同期してください。")
+
+
 # 画面切替: 'モデル学習'。選択された画面の入力・処理・結果表示を構築する。
 if page == "モデル学習":
     st.divider()
@@ -2911,6 +2919,27 @@ if page == "モデル学習":
             st.rerun()
         with st.expander("全評価指標"):
             st.json(metrics)
+
+    st.divider()
+    st.subheader("日次予想への適用")
+    completed_runs = runs[
+        (runs["status"] == "completed") & (runs["task_name"] == "top3")
+    ].sort_values(["created_at", "model_run_id"], ascending=False) if not runs.empty else runs
+    if not completed_runs.empty:
+        st.caption(f"適用対象: {completed_runs.iloc[0]['model_run_id']}")
+    if st.button("最新モデルを日次予想に適用する", disabled=completed_runs.empty):
+        st.session_state.pop("daily_model_applied", None)
+        try:
+            with st.spinner("最新モデルを検証し、非公開リポジトリへ保存して日次予想を切り替えています…"):
+                st.session_state.daily_model_applied = apply_latest_model_to_daily_prediction(
+                    paths=PATHS, check_idle=_require_private_sync_idle
+                )
+        except Exception as exc:
+            st.error(str(exc))
+    applied = st.session_state.get("daily_model_applied")
+    if applied:
+        st.success(f"日次予想にモデル {applied['model_id']} を適用しました。")
+        st.code(applied["commit"])
 
 # 画面切替: 'レース予想'。選択された画面の入力・処理・結果表示を構築する。
 elif page == "レース予想":
@@ -3728,12 +3757,6 @@ elif page == "データ同期":
     st.caption("DB・モデルを分割して保存します。通常のHTML取り込みはこれまでどおり利用できます。")
     repository = st.text_input("非公開リポジトリ", value="teru-hamada/horse-racing-ai-private-data")
 
-    def require_idle():
-        groups = (list_jobs(), list_database_jobs(), list_feature_generation_jobs(),
-                  list_speed_index_jobs(), list_recent_speed_jobs(), list_race_entry_jobs())
-        if any(job['status'] in {'running', 'cancelling'} for jobs in groups for job in jobs):
-            raise RuntimeError("実行中の収集・DB・特徴量処理が終わってから同期してください。")
-
     if st.button("接続確認"):
         try:
             st.session_state.private_sync_info = private_repository_info(repository, root=PATHS.root)
@@ -3748,7 +3771,7 @@ elif page == "データ同期":
     if st.button("現在のデータを非公開へ保存", disabled=not info):
         try:
             with st.spinner("データを検証・分割して保存しています…"):
-                saved = save_private_snapshot(repository, info['commit'], paths=PATHS, check_idle=require_idle)
+                saved = save_private_snapshot(repository, info['commit'], paths=PATHS, check_idle=_require_private_sync_idle)
             st.session_state.private_sync_saved = saved
             st.success("候補として保存しました。予想用モデルの採用は別途行います。")
         except Exception as exc:
@@ -3765,7 +3788,7 @@ elif page == "データ同期":
             expected = runtime_transfer.hashes(PATHS.root)
             with st.spinner("取得・検証して復元しています…"):
                 restored = restore_private_snapshot(repository, commit, paths=PATHS,
-                    expected_hashes=expected, check_idle=require_idle)
+                    expected_hashes=expected, check_idle=_require_private_sync_idle)
             st.cache_data.clear()
             st.success(f"復元しました。バックアップ: {restored['backup']}")
         except Exception as exc:

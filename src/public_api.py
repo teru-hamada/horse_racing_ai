@@ -8,6 +8,7 @@ from importlib import import_module
 
 _private_sync = import_module('src.10_workflows.private_sync')
 private_repository_info = _private_sync.repository_info
+apply_latest_model_to_daily_prediction = _private_sync.apply_latest_model_to_daily_prediction
 save_private_snapshot = _private_sync.save_snapshot
 restore_private_snapshot = _private_sync.restore_snapshot
 list_pending_database_syncs = import_module('src.10_workflows.database_sync').pending_batches
