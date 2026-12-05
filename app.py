@@ -1313,8 +1313,9 @@ def _render_active_race_entry_status() -> None:
 # 引数: なし。戻り値: None。
 # 補足: 元データとの鮮度を表示し、実行中は重複開始とクリアを無効化する。
 def _render_race_entry_management() -> None:
-    name = "race_entry"
-    version = "1.0.0"
+    config = RaceEntryRunConfig()
+    name = config.feature_set_name
+    version = config.feature_set_version
     summary = feature_store_summary(name, version)
     # 生成時と現在の元データを照合し、特徴量の再生成が必要かを取得する。
     freshness = feature_freshness(name, version)
@@ -1372,7 +1373,7 @@ def _render_race_entry_management() -> None:
     if start_clicked:
         try:
             # 出馬表基本条件の生成ジョブを標準設定で開始する。
-            job_id = start_race_entry_job(RaceEntryRunConfig())
+            job_id = start_race_entry_job(config)
             st.success(f"生成を開始しました。実行ID: {job_id}")
             st.rerun()
         # 処理エラーを画面へ表示し、失敗理由を確認できるようにする。
