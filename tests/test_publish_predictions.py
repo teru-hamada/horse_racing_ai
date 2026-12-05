@@ -10,39 +10,6 @@ import pytest
 prepare_publication = _import_module('src.60_publication.publish_predictions').prepare_publication
 
 
-def test_comparison_files_are_persisted_and_selection_status_is_shown(tmp_path, results):
-    calibration = _import_module('src.40_ai_modeling.common.calibration')
-    site = tmp_path / 'site'
-    prepare_publication(results, site)
-    page = site / 'predictions/2026-09-19.html'
-    original_bets = (site / 'predictions/2026-09-19_bets.csv').read_bytes()
-    calibration.save_calibrations(tmp_path / 'calibration.json', [
-        calibration.ProbabilityCalibration('m'),
-        calibration.ProbabilityCalibration('m', 'class_weight', {'pos_weight': 4.}),
-        calibration.ProbabilityCalibration('m', 'sigmoid', {'slope': 1., 'intercept': -1.}),
-    ])
-    frame = pd.read_csv(results / 'predictions.csv', dtype={'race_id': str, 'horse_id': str})
-    comparison = calibration.attach_probabilities(frame, frame.top3_probability, tmp_path, {'model_run_id': 'm'})
-    odds = pd.DataFrame({'race_id': frame.race_id, 'bet_type': 'place', 'selection_1': 1,
-                         'selection_2': float('nan'), 'selection_3': float('nan'), 'odds_min': 3.})
-    calibration.save_comparison_outputs(comparison, results, odds)
-    changed = prepare_publication(results, site)
-    assert changed and all(name.startswith(('predictions/calibration/', 'predictions/ticket_selection/'))
-                           or name == 'predictions/2026-09-19.html' for name in changed)
-    assert '公式結果の精算待ち' in page.read_text(encoding='utf-8')
-    assert (site / 'predictions/2026-09-19_bets.csv').read_bytes() == original_bets
-    assert (site / 'predictions/ticket_selection/2026-09-19/ev_cap2/recommended_bets.csv').exists()
-    root = site / 'predictions/calibration/2026-09-19'
-    assert (root / 'status.json').exists()
-    for method in calibration.METHODS:
-        assert (root / method / 'predictions.csv').exists()
-        assert (root / method / 'recommended_bets.csv').exists()
-        assert not (root / method / 'predictions.parquet').exists()
-    assert not (root / 'odds.csv').exists()
-    assert prepare_publication(results, site) == []
-
-
-# 結果取得・精算に使う固定の応答を作り、対象ケースを再現する。
 @pytest.fixture
 def results(tmp_path):
     output = tmp_path / "results"
@@ -79,19 +46,21 @@ def test_preserves_other_dates_and_identical_results_do_not_change_files(tmp_pat
     assert snapshot == {str(p.relative_to(site)): p.read_bytes() for p in site.rglob("*") if p.is_file()}
 
 
-def test_audit_archive_is_published_and_old_snapshots_are_preserved(tmp_path, results):
-    root = results / 'calibration/archives'
-    root.mkdir(parents=True)
-    (root / 'first.zip').write_bytes(b'first snapshot')
-    site = tmp_path / 'docs'
+def test_publication_ignores_retired_experiment_outputs(tmp_path, results):
+    site = tmp_path / "docs"
+    for name in ("calibration", "ticket_selection"):
+        (results / name).mkdir()
+        (results / name / "status.json").write_text("{}", encoding="utf-8")
+        previous = site / "predictions" / name / "2026-09-18"
+        previous.mkdir(parents=True)
+        (previous / "returns.json").write_text("{}", encoding="utf-8")
+
     prepare_publication(results, site)
-    published = site / 'predictions/calibration/2026-09-19/archives'
-    assert (published / 'first.zip').read_bytes() == b'first snapshot'
-    (root / 'first.zip').unlink()
-    (root / 'second.zip').write_bytes(b'second snapshot')
-    prepare_publication(results, site)
-    assert (published / 'first.zip').read_bytes() == b'first snapshot'
-    assert (published / 'second.zip').read_bytes() == b'second snapshot'
+
+    for name in ("calibration", "ticket_selection"):
+        archive = site / "predictions" / name
+        assert not (archive / "2026-09-19").exists()
+        assert (archive / "2026-09-18" / "returns.json").read_text(encoding="utf-8") == "{}"
 
 
 def test_publication_uses_frozen_plan_and_keeps_candidates_separate(tmp_path, results):

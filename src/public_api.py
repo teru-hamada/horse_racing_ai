@@ -6,8 +6,13 @@
 
 from importlib import import_module
 
+format_display_top3_probability = import_module(
+    'src.40_ai_modeling.common.calibration'
+).format_display_top3_probability
+
 _private_sync = import_module('src.10_workflows.private_sync')
 private_repository_info = _private_sync.repository_info
+apply_latest_model_to_daily_prediction = _private_sync.apply_latest_model_to_daily_prediction
 save_private_snapshot = _private_sync.save_snapshot
 restore_private_snapshot = _private_sync.restore_snapshot
 list_pending_database_syncs = import_module('src.10_workflows.database_sync').pending_batches
@@ -163,6 +168,9 @@ clear_features = _feature_storage.clear_features
 feature_runs = _feature_storage.feature_runs
 feature_store_summary = _feature_storage.feature_store_summary
 feature_freshness = _feature_engineering.feature_freshness
+_race_pace = import_module("src.40_ai_modeling.feature_engineering.race_pace_service")
+generate_race_pace_features = _race_pace.generate_race_pace_features
+RACE_PACE_FEATURE_SET = _race_pace.RacePaceGenerator.identifier
 performance_feature_freshness = (
     _feature_engineering.performance_feature_freshness
 )

@@ -35,7 +35,6 @@ from ...common.preprocessing import (
 from ...common.types import TrainConfig
 from ...common.calibration import (
     ProbabilityCalibration, attach_probabilities, load_calibration, save_calibrations,
-    save_comparison_outputs,
 )
 from ...estimators.mlp import MLP
 from ...training_dataset import TrainingDatasetBuilder, TrainingDatasetConfig
@@ -497,6 +496,17 @@ def _prepare_saved_model_features(
 
 
 
+def _save_prediction_purchase_plan(result, output_dir):
+    race_ids = result.race_id.astype(str).unique().tolist()
+    odds = _storage.load_race_odds(race_ids)
+    betting = import_module("src.40_ai_modeling.betting")
+    purchase = import_module("src.00_common.purchase_plan")
+    bets = betting.calculate_bet_recommendations(result, odds, best_only=False)
+    purchase.select_plan(bets).to_csv(
+        output_dir / "recommended_bets.csv", index=False, encoding="utf-8-sig"
+    )
+
+
 # 当日以降の結果を特徴量から除いて過去レースを予想し、実着順との比較表と保存先・集計を返す。
 def predict_historical_race(
     historical_records: pd.DataFrame,
@@ -702,7 +712,7 @@ def predict_historical_race(
         f"historical_prediction_{race_id}.parquet"
     )
     result.to_parquet(output_path, index=False)
-    save_comparison_outputs(result, output_dir, _storage.load_race_odds(result.race_id.astype(str).unique().tolist()), save_primary_plan=True)
+    _save_prediction_purchase_plan(result, output_dir)
     result.to_csv(
         output_dir / f"historical_prediction_{race_id}.csv",
         index=False,
@@ -783,7 +793,7 @@ def predict_race(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"prediction_{race_id}.parquet"
     result.to_parquet(output_path, index=False)
-    save_comparison_outputs(result, output_dir, _storage.load_race_odds(result.race_id.astype(str).unique().tolist()), save_primary_plan=True)
+    _save_prediction_purchase_plan(result, output_dir)
     result.to_csv(output_dir / f"prediction_{race_id}.csv", index=False, encoding="utf-8-sig")
     save_prediction_run(
         {
@@ -870,7 +880,7 @@ def predict_race_date(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"predictions_{requested_date:%Y-%m-%d}.parquet"
     result.to_parquet(output_path, index=False)
-    save_comparison_outputs(result, output_dir, _storage.load_race_odds(result.race_id.astype(str).unique().tolist()), save_primary_plan=True)
+    _save_prediction_purchase_plan(result, output_dir)
     result.to_csv(
         output_dir / f"predictions_{requested_date:%Y-%m-%d}.csv",
         index=False,

@@ -787,6 +787,7 @@ class NetkeibaCommon:
         dataset_type: str,
         force: bool = False,
         progress_callback=None,
+        registered_race_ids: frozenset[str] = frozenset(),
     ) -> dict[str, int]:
         """HTMLだけを取得する。解析やDB保存は行わない。"""
         # force: キャッシュを使わず新規取得するかを指定する。
@@ -803,6 +804,7 @@ class NetkeibaCommon:
         ]
         list_count = 0
         race_count = 0
+        skipped_registered_race_count = 0
         odds_html_count = 0
         collected_horse_ids: set[str] = set()
         total_dates = len(dates)
@@ -815,6 +817,13 @@ class NetkeibaCommon:
                 force=force,
             )
             list_count += 1
+            if registered_race_ids:
+                pending_race_ids = [
+                    race_id for race_id in race_ids
+                    if race_id not in registered_race_ids
+                ]
+                skipped_registered_race_count += len(race_ids) - len(pending_race_ids)
+                race_ids = pending_race_ids
             for race_index, race_id in enumerate(race_ids, start=1):
                 try:
                     # 過去結果と出馬表で、取得URLや列配置・必須情報が異なるため処理を切り替える。
@@ -949,6 +958,7 @@ class NetkeibaCommon:
             "race_count": race_count,
             "horse_count": len(collected_horse_ids),
             "odds_html_count": odds_html_count,
+            "skipped_registered_race_count": skipped_registered_race_count,
         }
 
     # 保存済み開催一覧から対象レースHTMLを探す。血統の追加もdownload=Falseで行い、通信を起こさない。

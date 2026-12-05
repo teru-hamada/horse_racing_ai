@@ -18,6 +18,7 @@ from .tasks.top3.predict import (
 )
 from .tasks.top3.model import predict_race_date as _predict_top3_date
 from .tasks.top3.train import train_model as _train_top3
+from .tasks.top3.rank_experiment import RANK_TASK, train_registered_ranker
 
 
 def _runtime_operation(function):
@@ -38,17 +39,22 @@ def train_task(
     config: TrainConfig,
     log: Callable[[str], None],
     progress: Callable[[float], None] | None = None,
+    **options,
 ) -> dict[str, object]:
     # historical_records: 過去の出走結果の表。予想時点の履歴範囲は生成器側でも制限する。
     # progress: 任意の進捗コールバック。値は通常0～1の完了率。
     get_task(task_name)
     if task_name == "top3":
+        if options:
+            raise TypeError(f"Top3学習で未対応の設定: {sorted(options)}")
         return _train_top3(
             historical_records,
             config,
             log,
             progress,
         )
+    if task_name == RANK_TASK:
+        return train_registered_ranker(historical_records, config, log, progress, **options)
     raise AssertionError(f"タスク実装がありません: {task_name}")
 
 

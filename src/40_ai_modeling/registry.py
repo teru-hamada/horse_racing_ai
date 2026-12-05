@@ -27,6 +27,12 @@ MODEL_TASKS = {
         estimator_name="mlp",
         target_column="target_top3",
     ),
+    "race_rank": TaskDefinition(
+        name="race_rank",
+        label="レース内順位",
+        estimator_name="listwise_mlp",
+        target_column="finish_position",
+    ),
 }
 
 

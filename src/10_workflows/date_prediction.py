@@ -23,7 +23,6 @@ from .race_prediction import run_prediction
 
 DateCollector = _import_module('src.20_scrapers_html_collection.date_collector').DateCollector
 build_prediction_site = _import_module('src.60_publication.static_site').build_prediction_site
-aggregate_comparison_outputs = _import_module('src.40_ai_modeling.common.calibration').aggregate_comparison_outputs
 
 
 # 内側の各レースがActionsサマリーへ大量出力しないよう、一時的に環境変数を外して最後に戻す。
@@ -139,11 +138,8 @@ def run_date(bundle: Path, output: Path, race_date: date, *, calibration_method:
             combined_plan = pd.concat(purchase_plans, ignore_index=True)
             combined_plan.to_csv(output / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
             report['purchase_plan_version'] = 1
-            aggregate_comparison_outputs(output, [output / 'races' / row['race_id'] for row in report['races'] if row['status'] == 'ok'])
-            selection_status = output / 'ticket_selection/status.json'
-            build_prediction_site(combined, race_date, combined.model_run_id.iloc[0], output / "preview", bet_recommendations=combined_plan,
-                                  ticket_selection_status=json.loads(selection_status.read_text(encoding='utf-8'))
-                                  if selection_status.exists() else None)
+            build_prediction_site(combined, race_date, combined.model_run_id.iloc[0],
+                                  output / "preview", bet_recommendations=combined_plan)
     # 処理失敗の原因をレポートへ残す。成功扱いや開催なしへの置き換えは行わない。
     except Exception as exc:
         report.update(status="error", error=str(exc))

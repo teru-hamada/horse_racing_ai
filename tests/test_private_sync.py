@@ -66,3 +66,50 @@ def test_wrong_downloaded_commit_never_activates(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='SHA'):
         sync.restore_snapshot('example/private', 'a' * 40, paths=paths, expected_hashes=before)
     assert sync.runtime_transfer.hashes(root) == before
+
+
+@pytest.mark.parametrize('save_failure, ref_changed', [(False, False), (True, False), (False, True)])
+def test_daily_model_updates_ref_only_after_verified_snapshot(
+    tmp_path, monkeypatch, save_failure, ref_changed
+):
+    paths = get_paths(tmp_path)
+    repository = 'example/private'
+    current_ref = 'a' * 40
+    new_ref = 'b' * 40
+    updates = []
+    events = []
+
+    def request(path, *, root, value=None):
+        nonlocal current_ref
+        if path.endswith('/PRIVATE_DATA_REPOSITORY'):
+            return {'value': repository}
+        assert path.endswith('/PRIVATE_DATA_REF')
+        if value is not None:
+            assert events == ['verified and pushed']
+            updates.append(value)
+            current_ref = value
+        return {'value': current_ref}
+
+    def save(target, base, *, paths, check_idle, verify):
+        nonlocal current_ref
+        assert target == repository and base == 'c' * 40 and verify
+        if save_failure:
+            raise ValueError('Snapshot verification failed')
+        events.append('verified and pushed')
+        if ref_changed:
+            current_ref = 'd' * 40
+        return {'commit': new_ref, 'model_id': 'latest'}
+
+    monkeypatch.setattr(sync, '_github_request', request)
+    monkeypatch.setattr(sync, 'repository_info', lambda *a, **k: {'commit': 'c' * 40})
+    monkeypatch.setattr(sync, 'save_snapshot', save)
+    if save_failure:
+        with pytest.raises(ValueError, match='verification failed'):
+            sync.apply_latest_model_to_daily_prediction(paths=paths)
+    elif ref_changed:
+        with pytest.raises(RuntimeError, match=new_ref):
+            sync.apply_latest_model_to_daily_prediction(paths=paths)
+    else:
+        result = sync.apply_latest_model_to_daily_prediction(paths=paths)
+        assert result == {'commit': new_ref, 'model_id': 'latest', 'previous_ref': 'a' * 40}
+    assert updates == ([] if save_failure or ref_changed else [new_ref])

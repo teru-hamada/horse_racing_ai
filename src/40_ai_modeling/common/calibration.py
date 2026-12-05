@@ -175,28 +175,16 @@ def attach_probabilities(frame, raw_probabilities, model_dir, metrics, method='n
     result['top3_probability'] = calibration.apply(raw_probabilities)
     result['calibration_method'] = calibration.method
     result['calibration_id'] = calibration.calibration_id
-    # 公開用方式と比較用方式を分離する。同じ生出力から一回ずつ補正し、
-    # 生→重み補正→sigmoidという連鎖や、未作成方式の生確率への代替は行わない。
-    for candidate in METHODS:
-        prefix = f'calibration_{candidate}'
-        try:
-            definition = load_calibration(model_dir, metrics, candidate)
-        except CalibrationUnavailable as exc:
-            result[prefix + '_probability'] = np.nan
-            result[prefix + '_status'] = 'unavailable'
-            result[prefix + '_id'] = ''
-            result[prefix + '_reason'] = str(exc)
-            continue
-        try:
-            validate_prediction_period(frame, definition)
-        except ValueError as exc:
-            if candidate == method:
-                raise
-            result[prefix + '_probability'] = np.nan
-            result[prefix + '_status'] = 'not_applicable'
-            result[prefix + '_id'] = definition.calibration_id
-            result[prefix + '_reason'] = str(exc)
-            continue
+    # The published purchase plan uses the selected method; display uses class weights.
+    prefix = 'calibration_class_weight'
+    try:
+        definition = load_calibration(model_dir, metrics, 'class_weight')
+    except CalibrationUnavailable as exc:
+        result[prefix + '_probability'] = np.nan
+        result[prefix + '_status'] = 'unavailable'
+        result[prefix + '_id'] = ''
+        result[prefix + '_reason'] = str(exc)
+    else:
         result[prefix + '_probability'] = definition.apply(raw_probabilities)
         result[prefix + '_status'] = 'ok'
         result[prefix + '_id'] = definition.calibration_id
@@ -204,104 +192,10 @@ def attach_probabilities(frame, raw_probabilities, model_dir, metrics, method='n
     return result
 
 
-def comparison_predictions(predictions):
-    """横持ち確率を方式別の予想表に展開する。公開方式は変更しない。"""
+def format_display_top3_probability(probability, class_weight_probability=None):
+    """Format the saved probability for display without changing selection inputs."""
     import pandas as pd
-    for method in METHODS:
-        prefix = f'calibration_{method}'
-        if prefix + '_status' not in predictions or not predictions[prefix + '_status'].eq('ok').all():
-            continue
-        frame = predictions.copy()
-        frame['top3_probability'] = frame[prefix + '_probability']
-        frame['calibration_method'] = method
-        frame['calibration_id'] = frame[prefix + '_id']
-        frame['expected_value_index'] = frame.top3_probability * pd.to_numeric(frame.odds, errors='coerce')
-        frame['prediction_rank'] = frame.groupby('race_id', sort=False).top3_probability.rank(method='first', ascending=False).astype(int)
-        if 'predicted_top3' in frame:
-            frame['predicted_top3'] = frame.prediction_rank.le(3)
-            frame['top3_hit'] = frame.predicted_top3 & frame.actual_top3
-        yield method, frame.sort_values(['race_id', 'prediction_rank'], kind='stable').reset_index(drop=True)
 
-
-def save_comparison_outputs(predictions, output: Path, odds=None, *, save_primary_plan=False):
-    """方式別の予想と買い目を同じ取得オッズで保存する。追加通信はしない。"""
-    from importlib import import_module
-    betting = import_module('src.40_ai_modeling.betting')
-    audit = import_module('src.40_ai_modeling.common.decision_audit')
-    root = Path(output) / 'calibration'
-    root.mkdir(parents=True, exist_ok=True)
-    context = audit.start_snapshot(root, odds) if odds is not None else None
-    if context is not None:
-        all_odds, context['audit_odds_sha256'] = audit.audit_odds(odds, output, root)
-        (root / 'snapshot.json').write_text(json.dumps(context, ensure_ascii=False, indent=2), encoding='utf-8')
-    status = {}
-    for method in METHODS:
-        prefix = f'calibration_{method}'
-        if prefix + '_status' in predictions:
-            status[method] = {'status': predictions[prefix + '_status'].iloc[0],
-                              'calibration_id': predictions[prefix + '_id'].iloc[0],
-                              'reason': predictions[prefix + '_reason'].iloc[0]}
-    for method, frame in comparison_predictions(predictions):
-        directory = Path(output) / 'calibration' / method
-        directory.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(directory / 'predictions.csv', index=False, encoding='utf-8-sig')
-        frame.to_parquet(directory / 'predictions.parquet', index=False)
-        if odds is not None:
-            # 候補を再計算するので、公開方式から除外された買い目も方式ごとに評価できる。
-            audit.save_decisions(directory, frame, all_odds, context, method)
-            bets = betting.calculate_bet_recommendations(frame, odds, best_only=False)
-            bets['calibration_method'] = method
-            bets['calibration_id'] = frame.calibration_id.iloc[0]
-            bets.to_csv(directory / 'bets.csv', index=False, encoding='utf-8-sig')
-            selected = import_module('src.00_common.purchase_plan').select_plan(bets)
-            selected.to_csv(directory / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
-            # モデルAPI経由の保存でも公開方式の購入対象をルートに確定して残す。
-            if save_primary_plan and 'calibration_method' in predictions and predictions.calibration_method.eq(method).all():
-                selected.to_csv(Path(output) / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
-            status[method]['bet_rows'] = len(bets)
-            status[method]['recommended_rows'] = len(selected)
-            status[method]['odds_status'] = 'ok' if not odds.empty else 'missing'
-        else:
-            status[method]['betting_status'] = 'odds_not_supplied'
-    root = Path(output) / 'calibration'
-    root.mkdir(parents=True, exist_ok=True)
-    (root / 'status.json').write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding='utf-8')
-    if context is not None:
-        audit.archive_snapshot(root, output, context)
-    import_module('src.40_ai_modeling.common.ticket_selection').save(predictions, output, odds)
-    return status
-
-
-def aggregate_comparison_outputs(output: Path, race_directories):
-    """一日の成功レースの比較成果物を集約。方式の一部欠落をゼロ買いと混同しない。"""
-    import pandas as pd
-    directories = list(race_directories)
-    from importlib import import_module
-    import_module('src.40_ai_modeling.common.ticket_selection').aggregate(output, directories)
-    if not directories or not any((d / 'calibration/status.json').exists() for d in directories):
-        return  # 旧成果物や比較出力のないテスト入力にも対応する。
-    import shutil
-    archives = Path(output) / 'calibration' / 'archives'
-    for source_dir in directories:
-        for source in (source_dir / 'calibration' / 'archives').glob('*.zip'):
-            archives.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, archives / source.name)
-    status = {}
-    for method in METHODS:
-        sources = [d / 'calibration' / method for d in directories]
-        complete = all((d / 'predictions.csv').exists() and (d / 'bets.csv').exists() for d in sources)
-        status[method] = {'status': 'ok' if complete else 'incomplete',
-                          'races_available': sum((d / 'predictions.csv').exists() for d in sources),
-                          'races_expected': len(directories)}
-        if not complete:
-            continue
-        target = Path(output) / 'calibration' / method
-        target.mkdir(parents=True, exist_ok=True)
-        for name in ('predictions.csv', 'bets.csv', 'recommended_bets.csv', 'decisions.csv'):
-            if not all((d / name).exists() for d in sources):
-                continue
-            frames = [pd.read_csv(d / name, dtype={'race_id': str, 'horse_id': str, 'selection': str}) for d in sources]
-            pd.concat(frames, ignore_index=True).to_csv(target / name, index=False, encoding='utf-8-sig')
-    target = Path(output) / 'calibration'
-    target.mkdir(parents=True, exist_ok=True)
-    (target / 'status.json').write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding='utf-8')
+    if pd.notna(class_weight_probability):
+        return f'{float(class_weight_probability):.1%}（重み付け補正）'
+    return f'{float(probability):.1%}' if pd.notna(probability) else '-'

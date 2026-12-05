@@ -31,6 +31,7 @@ from src.public_api import (
     model_runs,
     PATHS,
     build_prediction_site,
+    format_display_top3_probability,
     latest_prediction_file,
     prediction_date_status,
     compare_prediction_date,
@@ -51,6 +52,9 @@ from src.public_api import (
     feature_runs,
     feature_freshness,
     feature_store_summary,
+    generate_race_pace_features,
+    RACE_PACE_FEATURE_SET,
+    MODEL_TASKS,
     fetch_jravan_weather,
     performance_feature_freshness,
     performance_feature_summary,
@@ -76,12 +80,13 @@ from src.public_api import (
     SpeedIndexRunConfig,
     RecentSpeedRunConfig,
     RaceEntryRunConfig,
-    train_model,
+    train_task,
     save_collection_run,
     save_race_records,
     calculate_bet_recommendations,
     private_repository_info,
     save_private_snapshot,
+    apply_latest_model_to_daily_prediction,
     restore_private_snapshot,
     list_pending_database_syncs,
     retry_database_sync,
@@ -128,6 +133,18 @@ st.markdown(
 # Streamlitのセッション状態にUIログを保持するための初期化
 if "ui_logs" not in st.session_state:
     st.session_state.ui_logs = []
+
+def _display_top3_probabilities(frame: pd.DataFrame) -> pd.Series:
+    probabilities = frame["top3_probability"]
+    corrected = frame.get("calibration_class_weight_probability")
+    if corrected is None:
+        return probabilities.map(format_display_top3_probability)
+    return pd.Series(
+        [format_display_top3_probability(raw, weighted) for raw, weighted in zip(probabilities, corrected)],
+        index=frame.index,
+        dtype="object",
+    )
+
 
 # _PREDICTION_COLUMN_LABELSは、予測結果のデータフレームの列名と日本語ラベルの対応を定義する辞書です。
 _PREDICTION_COLUMN_LABELS = {
@@ -677,6 +694,13 @@ def _render_collection_status(dataset_type: str) -> bool:
                 " / 取得競走馬HTML: "
                 f"{latest_job['result'].get('horse_count', 0):,}"
                 if "horse_count" in latest_job["result"]
+                else ""
+            )
+            + (
+                " / DB登録済みでスキップ: "
+                f"{latest_job['result']['skipped_registered_race_count']:,}"
+                if dataset_type == "historical"
+                and "skipped_registered_race_count" in latest_job["result"]
                 else ""
             )
         )
@@ -1306,8 +1330,9 @@ def _render_active_race_entry_status() -> None:
 # 引数: なし。戻り値: None。
 # 補足: 元データとの鮮度を表示し、実行中は重複開始とクリアを無効化する。
 def _render_race_entry_management() -> None:
-    name = "race_entry"
-    version = "1.0.0"
+    config = RaceEntryRunConfig()
+    name = config.feature_set_name
+    version = config.feature_set_version
     summary = feature_store_summary(name, version)
     # 生成時と現在の元データを照合し、特徴量の再生成が必要かを取得する。
     freshness = feature_freshness(name, version)
@@ -1365,7 +1390,7 @@ def _render_race_entry_management() -> None:
     if start_clicked:
         try:
             # 出馬表基本条件の生成ジョブを標準設定で開始する。
-            job_id = start_race_entry_job(RaceEntryRunConfig())
+            job_id = start_race_entry_job(config)
             st.success(f"生成を開始しました。実行ID: {job_id}")
             st.rerun()
         # 処理エラーを画面へ表示し、失敗理由を確認できるようにする。
@@ -1442,6 +1467,13 @@ if page == "ダッシュボード":
 elif page in {"HTML収集（学習用）", "HTML収集（予想用）"}:
     dataset_type = "historical" if page == "HTML収集（学習用）" else "upcoming"
     st.header(page)
+    if dataset_type == "historical":
+        st.markdown(
+            ":red[**通常、HTML収集（学習用）は実行不要です。** "
+            "日次の確定結果更新が非公開リポジトリに反映されていれば、"
+            "［データベース作成］の［非公開リポジトリから過去結果を取り込む（全期間）］"
+            "を実行するだけで、学習用の結果DBを最新化できます。]"
+        )
     st.markdown(
         """
         <style>
@@ -1566,6 +1598,8 @@ elif page in {"HTML収集（学習用）", "HTML収集（予想用）"}:
         )
 
     force = st.checkbox("保存済みHTMLを再取得する", value=False)
+    if dataset_type == "historical":
+        st.caption("再取得がオフの場合、結果がDBに登録済みのレースはスキップします。")
     html_storage_path = (
         "data/raw_html/historical/<年>/"
         if dataset_type == "historical"
@@ -2128,13 +2162,14 @@ elif page == "前準備（特徴量エンジニアリング）":
         "特徴量セット",
         [
             "baseline:1.1.0", "speed_index:1.0.0", "recent_speed:1.0.0",
-            "race_entry:1.1.0",
+            "race_entry:1.1.0", RACE_PACE_FEATURE_SET,
         ],
         format_func=lambda value: {
             "baseline:1.1.0": "基礎近走成績（baseline:1.1.0）",
             "speed_index:1.0.0": "1走単位スピード指数（speed_index:1.0.0）",
             "recent_speed:1.0.0": "近走スピード成績（recent_speed:1.0.0）",
             "race_entry:1.1.0": "出馬表基本条件・馬場状態（race_entry:1.1.0）",
+            RACE_PACE_FEATURE_SET: f"脚質・展開（{RACE_PACE_FEATURE_SET}）",
         }[value],
         help="表示・生成・中止・クリアする特徴量セットを選択します。",
     )
@@ -2149,6 +2184,24 @@ elif page == "前準備（特徴量エンジニアリング）":
     # 出馬表基本条件が選ばれた場合は専用管理画面を描画し、他セットの設定表示を停止する。
     if selected_feature_set == "race_entry:1.1.0":
         _render_race_entry_management()
+        st.stop()
+    if selected_feature_set == RACE_PACE_FEATURE_SET:
+        name, version = RACE_PACE_FEATURE_SET.split(":")
+        summary = feature_store_summary(name, version)
+        freshness = feature_freshness(name, version)
+        generated = st.session_state.pop("race_pace_generated", None)
+        if generated is not None:
+            st.success(f"{generated:,}行を保存しました。")
+        st.metric("生成済み行数", f"{summary['row_count']:,}")
+        st.caption(f"鮮度 {freshness['status']}。過去5走の序盤通過順位から脚質と先行争いを推定します。")
+        if st.button("脚質・展開の特徴量を生成・更新", type="primary"):
+            try:
+                with st.spinner("脚質・展開の特徴量を生成中"):
+                    result = generate_race_pace_features()
+                st.session_state["race_pace_generated"] = result["row_count"]
+                st.rerun()
+            except Exception as exc:
+                st.exception(exc)
         st.stop()
 
     feature_set_name = "baseline"
@@ -2459,19 +2512,15 @@ elif page == "モデル学習":
         st.success(
             "学習評価画面の調整案を入力欄へ反映しました。"
         )
+    model_labels = {name: task.label for name, task in MODEL_TASKS.items()}
+    model_labels["race_rank"] += "（検証）"
+    if st.session_state.get("training_model_type") not in (None, *model_labels):
+        st.session_state["training_model_type"] = "top3"
     model_type = st.selectbox(
         "学習モデル",
-        ["各馬が3着以内に入る確率を予測する"],
+        list(model_labels),
+        format_func=model_labels.__getitem__,
         key="training_model_type",
-        help=(
-            "今後、予測目的の異なるモデルを追加した場合に、"
-            "ここから学習するモデルを選択します。"
-        ),
-    )
-    st.caption(
-        f"選択中: {model_type}モデル。"
-        "レース条件、馬の過去成績、騎手・調教師、"
-        "父・母・母父の情報を使って学習します。"
     )
     historical = load_records("historical")
     st.write(f"利用可能な過去データ: **{len(historical):,}行 / {historical['race_id'].nunique() if not historical.empty else 0:,}レース**")
@@ -2482,6 +2531,38 @@ elif page == "モデル学習":
         ("出馬表基本条件・馬場状態", "race_entry:1.1.0", feature_freshness("race_entry", "1.1.0")),
     ]
     st.subheader("学習に使用する特徴量")
+    training_options = {}
+    dates_ready = True
+    if model_type == "race_rank":
+        with_pace = st.selectbox(
+            "特徴量の構成", [True, False],
+            format_func=lambda value: "既存の特徴量＋脚質・展開" if value else "既存の特徴量のみ",
+            key="rank_training_features",
+        )
+        if with_pace:
+            name, version = RACE_PACE_FEATURE_SET.split(":")
+            training_feature_states.append(("脚質・展開", RACE_PACE_FEATURE_SET, feature_freshness(name, version)))
+        if not historical.empty:
+            dates = pd.to_datetime(historical.race_date)
+            latest = dates.max()
+            test_default = latest.replace(day=1)
+            validation_default = test_default - pd.offsets.MonthBegin(1)
+            c_val, c_test, c_end = st.columns(3)
+            date_limits = {"min_value": dates.min().date(), "max_value": latest.date()}
+            validation_start = c_val.date_input(
+                "調整開始日", max(validation_default, dates.min()).date(), **date_limits,
+            )
+            test_start = c_test.date_input(
+                "評価開始日", max(test_default, dates.min()).date(), **date_limits,
+            )
+            test_end = c_end.date_input("評価終了日", latest.date(), **date_limits)
+            dates_ready = dates.min().date() < validation_start < test_start <= test_end
+            if not dates_ready:
+                st.error("学習・調整・評価の順に、重複しない日付を指定してください。")
+            training_options = {
+                "with_pace": with_pace, "validation_start": validation_start,
+                "test_start": test_start, "test_end": test_end,
+            }
     st.dataframe(
         pd.DataFrame([
             {
@@ -2576,18 +2657,22 @@ elif page == "モデル学習":
             "まずは10～15が目安です。"
         ),
     )
-    st.caption("開催日順に70%／15%／15%へ分割し、未来データが学習側へ混ざらないようにします。")
+    if model_type == "top3":
+        st.caption("開催日順に70%／15%／15%へ分割します。")
+    else:
+        st.caption("調整開始日より前を学習に使い、調整開始日から評価開始日の前日までで単勝確率を補正します。")
     # 「モデル学習を開始」が押された実行回だけ、以下の操作を行う。
     if st.button(
         "モデル学習を開始",
         type="primary",
-        disabled=historical.empty or not features_ready,
+        disabled=historical.empty or not features_ready or not dates_ready,
     ):
         logger = new_logger()
         progress_bar = st.progress(0.0, text="学習中")
         try:
             # 画面入力を学習設定へ変換して学習し、ログと進捗をコールバックで画面に反映する。
-            metrics = train_model(
+            metrics = train_task(
+                model_type,
                 historical,
                 TrainConfig(
                     epochs=int(epochs),
@@ -2599,6 +2684,7 @@ elif page == "モデル学習":
                 ),
                 log=logger.info,
                 progress=lambda value: progress_bar.progress(value, text=f"学習中 {value:.0%}"),
+                **training_options,
             )
             progress_bar.progress(1.0, text="学習完了")
             st.success(f"モデルを保存しました: {metrics['model_run_id']}")
@@ -2608,11 +2694,41 @@ elif page == "モデル学習":
             logger.exception(f"学習失敗: {exc}")
             st.exception(exc)
 
+def _require_private_sync_idle():
+    groups = (list_jobs(), list_database_jobs(), list_feature_generation_jobs(),
+              list_speed_index_jobs(), list_recent_speed_jobs(), list_race_entry_jobs())
+    if any(job["status"] in {"running", "cancelling"} for jobs in groups for job in jobs):
+        raise RuntimeError("実行中の収集・DB・特徴量処理が終わってから同期してください。")
+
+
 # 画面切替: 'モデル学習'。選択された画面の入力・処理・結果表示を構築する。
 if page == "モデル学習":
     st.divider()
     st.header("学習結果・過学習チェック")
     runs = model_runs()
+    if model_type == "race_rank":
+        rank_runs = runs.loc[runs["task_name"].eq("race_rank") & runs["status"].eq("completed")]
+        if rank_runs.empty:
+            st.info("保存済みの順位モデルはまだありません。")
+        else:
+            rank_metrics_by_id = {
+                row.model_run_id: json.loads(row.metrics_json) for row in rank_runs.itertuples(index=False)
+            }
+            rank_labels = {
+                run_id: f"{'脚質・展開あり' if RACE_PACE_FEATURE_SET in metrics['feature_sets'] else '既存の特徴量のみ'}｜{run_id}"
+                for run_id, metrics in rank_metrics_by_id.items()
+            }
+            selected_rank = st.selectbox("評価する順位モデル", list(rank_labels), format_func=rank_labels.__getitem__)
+            rank_metrics = rank_metrics_by_id[selected_rank]
+            result = rank_metrics["ranker"]
+            st.caption("使用特徴量 " + " / ".join(rank_metrics["feature_sets"]))
+            st.dataframe(pd.DataFrame(rank_metrics["splits"]).T, use_container_width=True)
+            c_win, c_top, c_brier = st.columns(3)
+            c_win.metric("本命馬の勝率", f"{result['top_pick_win_rate']:.1%}")
+            c_top.metric("予測上位3頭の3着内率", f"{result['top3_precision']:.1%}")
+            c_brier.metric("単勝Brierスコア", f"{result['win_brier_per_runner']:.5f}")
+        st.stop()
+    runs = runs.loc[runs["target"].eq("top3")] if not runs.empty else runs
     # 対象データや履歴がない場合は案内を表示し、選択や実行に必要な後続処理を省く。
     if runs.empty:
         st.warning("学習済みモデルがありません。")
@@ -2876,9 +2992,7 @@ if page == "モデル学習":
             use_container_width=True,
         ):
             st.session_state["pending_training_parameters"] = {
-                "training_model_type": (
-                    "各馬が3着以内に入る確率を予測する"
-                ),
+                "training_model_type": "top3",
                 "training_epochs": int(
                     recommended_parameters["最大エポック数"]
                 ),
@@ -2902,12 +3016,34 @@ if page == "モデル学習":
         with st.expander("全評価指標"):
             st.json(metrics)
 
+    st.divider()
+    st.subheader("日次予想への適用")
+    completed_runs = runs[
+        (runs["status"] == "completed") & (runs["task_name"] == "top3")
+    ].sort_values(["created_at", "model_run_id"], ascending=False) if not runs.empty else runs
+    if not completed_runs.empty:
+        st.caption(f"適用対象: {completed_runs.iloc[0]['model_run_id']}")
+    if st.button("最新モデルを日次予想に適用する", disabled=completed_runs.empty):
+        st.session_state.pop("daily_model_applied", None)
+        try:
+            with st.spinner("最新モデルを検証し、非公開リポジトリへ保存して日次予想を切り替えています…"):
+                st.session_state.daily_model_applied = apply_latest_model_to_daily_prediction(
+                    paths=PATHS, check_idle=_require_private_sync_idle
+                )
+        except Exception as exc:
+            st.error(str(exc))
+    applied = st.session_state.get("daily_model_applied")
+    if applied:
+        st.success(f"日次予想にモデル {applied['model_id']} を適用しました。")
+        st.code(applied["commit"])
+
 # 画面切替: 'レース予想'。選択された画面の入力・処理・結果表示を構築する。
 elif page == "レース予想":
     st.header("レース予想")
 
     historical = load_records("historical")
     runs = model_runs()
+    runs = runs.loc[runs["target"].eq("top3")] if not runs.empty else runs
 
     # 過去データまたは学習済みモデルがない場合は、予想操作を表示せず準備を促す。
     if historical.empty or runs.empty:
@@ -3181,9 +3317,7 @@ elif page == "レース予想":
                     # 各レースの予測上位3頭を抽出し、予想一覧の表示対象にする。
                     top3_list = result[result["prediction_rank"] <= 3].copy()
                     display = top3_list.copy()
-                    display["top3_probability"] = display["top3_probability"].map(
-                        lambda value: f"{value:.1%}"
-                    )
+                    display["top3_probability"] = _display_top3_probabilities(display)
                     display["expected_value_index"] = display[
                         "expected_value_index"
                     ].map(lambda value: f"{value:.2f}" if pd.notna(value) else "-")
@@ -3201,9 +3335,7 @@ elif page == "レース予想":
                     )
                     with st.expander("全出走馬の予想を見る"):
                         full_display = result.copy()
-                        full_display["top3_probability"] = full_display[
-                            "top3_probability"
-                        ].map(lambda value: f"{value:.1%}")
+                        full_display["top3_probability"] = _display_top3_probabilities(full_display)
                         full_display["expected_value_index"] = full_display[
                             "expected_value_index"
                         ].map(lambda value: f"{value:.2f}" if pd.notna(value) else "-")
@@ -3446,9 +3578,9 @@ elif page == "レース予想":
                             # 結果ステータス列がある場合だけ、内部の状態コードを表示ラベルへ変換する。
                             if "result_status" in comparison_display:
                                 comparison_display["result_status"] = comparison_display["result_status"].map(RESULT_STATUS_LABELS)
-                            comparison_display["top3_probability"] = comparison_display[
-                                "top3_probability"
-                            ].map(lambda value: f"{value:.1%}")
+                            comparison_display["top3_probability"] = _display_top3_probabilities(
+                                comparison_display
+                            )
                             comparison_display["expected_value_index"] = comparison_display[
                                 "expected_value_index"
                             ].map(lambda value: f"{value:.2f}" if pd.notna(value) else "-")
@@ -3616,10 +3748,7 @@ elif page == "レース予想":
                     )
 
                     display = result.copy()
-                    display["top3_probability"] = (
-                        display["top3_probability"]
-                        .map(lambda x: f"{x:.1%}")
-                    )
+                    display["top3_probability"] = _display_top3_probabilities(display)
                     display["expected_value_index"] = (
                         display["expected_value_index"]
                         .map(
@@ -3718,12 +3847,6 @@ elif page == "データ同期":
     st.caption("DB・モデルを分割して保存します。通常のHTML取り込みはこれまでどおり利用できます。")
     repository = st.text_input("非公開リポジトリ", value="teru-hamada/horse-racing-ai-private-data")
 
-    def require_idle():
-        groups = (list_jobs(), list_database_jobs(), list_feature_generation_jobs(),
-                  list_speed_index_jobs(), list_recent_speed_jobs(), list_race_entry_jobs())
-        if any(job['status'] in {'running', 'cancelling'} for jobs in groups for job in jobs):
-            raise RuntimeError("実行中の収集・DB・特徴量処理が終わってから同期してください。")
-
     if st.button("接続確認"):
         try:
             st.session_state.private_sync_info = private_repository_info(repository, root=PATHS.root)
@@ -3738,7 +3861,7 @@ elif page == "データ同期":
     if st.button("現在のデータを非公開へ保存", disabled=not info):
         try:
             with st.spinner("データを検証・分割して保存しています…"):
-                saved = save_private_snapshot(repository, info['commit'], paths=PATHS, check_idle=require_idle)
+                saved = save_private_snapshot(repository, info['commit'], paths=PATHS, check_idle=_require_private_sync_idle)
             st.session_state.private_sync_saved = saved
             st.success("候補として保存しました。予想用モデルの採用は別途行います。")
         except Exception as exc:
@@ -3755,7 +3878,7 @@ elif page == "データ同期":
             expected = runtime_transfer.hashes(PATHS.root)
             with st.spinner("取得・検証して復元しています…"):
                 restored = restore_private_snapshot(repository, commit, paths=PATHS,
-                    expected_hashes=expected, check_idle=require_idle)
+                    expected_hashes=expected, check_idle=_require_private_sync_idle)
             st.cache_data.clear()
             st.success(f"復元しました。バックアップ: {restored['backup']}")
         except Exception as exc:
