@@ -346,3 +346,46 @@ def test_unpredicted_active_horse_still_blocks_comparison(tmp_path, monkeypatch,
     assert report["status"] == "incomplete"
     assert report["summary"]["failed_races"] == 1
     assert "馬番が一致" in report["summary"]["failures"][0]["message"]
+
+
+def test_evening_schedule_and_delayed_start():
+    for hour, expected in [(13, date(2026, 12, 31)), (14, date(2027, 1, 1)),
+                           (15, date(2027, 1, 1)), (23, date(2027, 1, 1))]:
+        assert daily.scheduled_date(datetime(2026, 12, 31, hour, tzinfo=timezone.utc)) == expected
+
+
+def test_retry_only_unfinished_tasks(tmp_path, monkeypatch):
+    root = tmp_path / "predictions"
+    root.mkdir()
+    for day in ("2026-12-12", "2026-12-13"):
+        for suffix in (".csv", "_bets.csv", ".html"):
+            (root / (day + suffix)).write_text("saved")
+    calls = []
+    monkeypatch.setattr(daily, "check_meeting_day", lambda day, *_: calls.append(day) or True)
+    monkeypatch.setattr(daily, "compare_previous", lambda *_: {"status": "ok"})
+    def run(name):
+        return daily.run_daily(date(2026, 12, 13), tmp_path, tmp_path, tmp_path / name, True)
+    assert run("first")["publication_required"]
+    assert calls == [date(2026, 12, 12)]
+    for suffix in ("_comparison.csv", "_bets_results.csv", "_win_trial.csv"):
+        (root / ("2026-12-12" + suffix)).write_text("saved")
+    assert not daily.already_published(tmp_path, date(2026, 12, 12), "comparison")
+    (root / "2026-12-12_win_trial_results.csv").write_text("saved")
+    result = run("retry")
+    assert result["status"] == "ok" and not result["publication_required"]
+    assert not daily.prepare_daily_publication(tmp_path / "retry", tmp_path)
+    assert calls == [date(2026, 12, 12)]
+
+
+def test_main_tickets_require_pre_post_decision():
+    bets = pd.DataFrame({"race_id": list("abcdef")})
+    trial = pd.DataFrame({
+        "race_id": list("abcde"),
+        "post_time": ["2026-12-13T10:00:00+09:00"] * 5,
+        "odds_fetched_at": ["2026-12-13T00:55:00Z"] * 4 + [None],
+        "decision_at": ["2026-12-13T00:59:59.500Z", "2026-12-13T01:00:00Z",
+                        "2026-12-13T01:01:00Z", "2026-12-13T00:54:59Z", None],
+    })
+    assert daily.trial_api.before_post(bets, trial).race_id.tolist() == ["a"]
+    assert daily.trial_api.before_post(bets, None).empty
+    assert daily.trial_api.before_post(bets.iloc[1:], trial).empty

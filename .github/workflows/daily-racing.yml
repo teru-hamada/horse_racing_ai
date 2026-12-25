@@ -7,9 +7,12 @@ name: 日次予想・結果照合・公開
 # **「いつこのワークフローを実行するか」というきっかけ（トリガー）**を指定。
 on:
   # schedule：指定したスケジュールになったとき。
-  # 毎日、日本時間3:00（前日のUTC 18:00）に起動する。開始が遅れる場合もある。
+  # 日本時間23:00に翌日分を開始。翌朝3:17、5:37、7:47、8:47に未完了分を再試行。
   schedule:
-    - cron: '0 18 * * *'
+    - cron: '0 14 * * *'
+    - cron: '17 18 * * *'
+    - cron: '37 20 * * *'
+    - cron: '47 22,23 * * *'
   # workflow_dispatch：Actions画面などから手動実行したとき。
   workflow_dispatch:
     # Actions画面などから手動実行したときの入力。
@@ -135,6 +138,8 @@ jobs:
           python - <<'PY'
           import os, subprocess, sys
           args = [sys.executable, '-m', 'src.10_workflows.daily_racing']
+          if os.environ['GITHUB_EVENT_NAME'] == 'schedule':
+              args.append('--scheduled')
           if os.environ.get('RACE_DATE'):
               args += ['--race-date', os.environ['RACE_DATE']]
           if os.environ.get('COMPARE_PREVIOUS', '').lower() == 'true':
@@ -179,7 +184,7 @@ jobs:
       # 公開用の予想・比較結果は従来どおりdocsだけに保存する。
       - name: Validate public files before transfer
         id: public_check
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.prepare.outputs.publication_required == 'true' }}
         run: python scripts/validate_public_site.py docs
       - name: Transfer validated public files only
         id: site_upload

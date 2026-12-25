@@ -121,6 +121,17 @@ def decide(predictions, odds, *, model_id, rank_predictions=None, rank_model_id=
     return pd.DataFrame(rows, columns=COLUMNS)
 
 
+def before_post(bets, trial):
+    """通常買い目にも発走前の時刻証跡を要求する。単勝の選定結果には依存しない。"""
+    if trial is None:
+        return bets.iloc[:0].copy()
+    times = trial[["odds_fetched_at", "decision_at", "post_time"]].apply(
+        lambda col: pd.to_datetime(col, utc=True, errors="coerce", format="mixed"))
+    valid = (times.odds_fetched_at <= times.decision_at) & (times.decision_at < times.post_time)
+    eligible = valid.groupby(trial.race_id.astype(str)).all()
+    return bets.loc[bets.race_id.astype(str).isin(eligible[eligible].index)].copy()
+
+
 def load(path, predictions):
     path = Path(path)
     if not path.is_file():

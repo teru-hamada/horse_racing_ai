@@ -101,7 +101,7 @@ body{{font-family:system-ui,sans-serif;background:#07130f;color:#f4f7f5;margin:2
 a{{color:#38d996}}table{{width:100%;border-collapse:collapse}}th,td{{text-align:left;padding:12px;border-bottom:1px solid #25483a}}
 .table{{overflow-x:auto}}p{{line-height:1.7}}
 </style></head><body><a href="index.html">予想一覧へ戻る</a><h1>ジョブ実行状況</h1>
-<p>当日予想・前日結果照合の実行記録（最新7件まで）。毎日日本時間3:00に実行予定です。
+<p>当日予想・前日結果照合の実行記録（最新7件まで）。日本時間23:00に翌日分を開始し、3:17・5:37・7:47・8:47に未完了分を再試行します。
 成功には非開催日の正常終了も含みます。実行日時は予想対象日とは異なる場合があります。</p>
 <p>レース数は各処理が完了した件数です。非開催・照合未指定は0、記録を取得できない場合は「—」で表示します。</p>
 <p>全体結果はページを開いたときに最新情報を取得します。実行中の場合は、しばらくしてページを再読み込みしてください。

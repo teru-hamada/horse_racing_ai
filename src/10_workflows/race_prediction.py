@@ -208,9 +208,6 @@ def run_prediction(bundle: Path, output: Path, race_date: date | None = None,
                 raise ValueError("買い目計算結果が不正です。")
         bets.to_csv(output / "bets.csv", index=False, encoding="utf-8-sig")
         selected = import_module('src.00_common.purchase_plan').select_plan(bets)
-        selected.to_csv(output / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
-        report['purchase_plan_version'] = 1
-        report['recommended_rows'] = len(selected)
         report["betting_status"] = "ok"
         trial_options = {}
         if replay is None:
@@ -225,6 +222,18 @@ def run_prediction(bundle: Path, output: Path, race_date: date | None = None,
                 trial_options["win_trial"] = trial
             except Exception:
                 logger.exception("単勝検証の保存に失敗")
+            report["pre_post_check"] = True
+            selected = win_trial.before_post(selected, trial_options.get("win_trial"))
+        elif original.get("pre_post_check"):
+            # 再現時は現在時刻ではなく、予想時に保存した時刻で判定する。
+            trial = win_trial.load(replay / win_trial.FILE, predictions)
+            selected = win_trial.before_post(selected, trial)
+            if trial is not None:
+                trial.to_csv(output / win_trial.FILE, index=False, encoding="utf-8-sig")
+            report["pre_post_check"] = True
+        selected.to_csv(output / 'recommended_bets.csv', index=False, encoding='utf-8-sig')
+        report['purchase_plan_version'] = 1
+        report['recommended_rows'] = len(selected)
         build_prediction_site(predictions, race_date, report["model_id"], output / "preview",
                               bet_recommendations=selected, **trial_options)
         report.update(prediction_rows=len(predictions), matched_win_runners=len(joined), bet_rows=len(bets),

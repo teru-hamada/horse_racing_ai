@@ -41,6 +41,26 @@ def japan_today(now=None):
     return (now or datetime.now(timezone.utc)).astimezone(JST).date()
 
 
+def scheduled_date(now=None):
+    """23時台は翌日分。日付をまたいで遅延した場合は実行当日分。"""
+    local = (now or datetime.now(timezone.utc)).astimezone(JST)
+    return local.date() + timedelta(days=int(local.hour == 23))
+
+
+def already_published(site, day, task):
+    root = site / "predictions"
+    suffixes = [".csv", "_bets.csv", ".html"]
+    if task == "comparison":
+        suffixes += ["_comparison.csv", "_bets_results.csv"]
+        if (root / f"{day}_{trial_api.FILE}").is_file():
+            suffixes.append("_" + trial_api.RESULT_FILE)
+    for suffix in suffixes:
+        path = root / f"{day}{suffix}"
+        if not path.is_file() or not path.stat().st_size:
+            return False
+    return True
+
+
 # 前日CSVを固定して結果照合する。再予想せず、公式払戻・返還まで確認できた場合だけokとする。
 def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
     output.mkdir(parents=True, exist_ok=False)
@@ -60,6 +80,8 @@ def compare_previous(day: date, site: Path, output: Path, logger) -> dict:
         raise ValueError("前日予想の開催日またはデータが不正です。")
     bets = _import_module('src.00_common.purchase_plan').resolve_plan(bets)
     trial = trial_api.load(output / trial_name, predictions)
+    if trial is not None:
+        bets = trial_api.before_post(bets, trial)
     exposure = pd.concat([bets, trial_api.exposure(trial)], ignore_index=True) if trial is not None else bets
     bets.to_csv(output / 'purchase_plan.csv', index=False, encoding='utf-8-sig')
     collector = DateCollector(logger, output / "discovery")
@@ -137,8 +159,9 @@ def run_daily(day: date, bundle: Path, site: Path, output: Path, with_previous: 
     try:
         for name, target in tasks:
             try:
-                meeting = check_meeting_day(target, output / "calendar" / name, logger)
-                if not meeting:
+                if already_published(site, target, name):
+                    result = {"status": "already_published"}
+                elif not check_meeting_day(target, output / "calendar" / name, logger):
                     result = {"status": "no_races", "race_date": str(target)}
                 elif name == "prediction":
                     result = run_date(bundle, output / "prediction", target,
@@ -155,7 +178,7 @@ def run_daily(day: date, bundle: Path, site: Path, output: Path, with_previous: 
             (output / "daily_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         statuses = [task["status"] for task in report["tasks"].values()]
         report["status"] = "error" if "error" in statuses else (
-            "ok" if all(s in {"ok", "no_races"} for s in statuses) else "incomplete")
+            "ok" if all(s in {"ok", "no_races", "already_published"} for s in statuses) else "incomplete")
         report["publication_required"] = "ok" in statuses
     finally:
         text = json.dumps(report, ensure_ascii=False, indent=2)
@@ -179,7 +202,7 @@ def prepare_daily_publication(output: Path, site: Path) -> bool:
         raise ValueError("日次処理が終了していないため公開を停止します。")
     # Decide from individual task results, including reports from older runs.
     if not any(t["status"] == "ok" for t in report["tasks"].values()):
-        if any(t["status"] != "no_races" for t in report["tasks"].values()):
+        if any(t["status"] not in {"no_races", "already_published"} for t in report["tasks"].values()):
             raise ValueError("公開できる成功済みの処理がありません。")
         return False
     with tempfile.TemporaryDirectory() as temporary:
@@ -250,6 +273,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calibration-method", choices=["none", "class_weight", "sigmoid"], default="none")
     parser.add_argument("--race-date", type=date.fromisoformat)
+    parser.add_argument("--scheduled", action="store_true")
     parser.add_argument("--with-previous", action="store_true")
     parser.add_argument("--prepare-publication", action="store_true")
     parser.add_argument("--bundle", type=Path, default=Path("prediction_bundle"))
@@ -272,7 +296,7 @@ def main():
         return 0
     if args.output.exists():
         parser.error("出力先は新しいフォルダを指定してください。")
-    report = run_daily(args.race_date or japan_today(), args.bundle, args.site, args.output, args.with_previous,
+    report = run_daily(args.race_date or (scheduled_date() if args.scheduled else japan_today()), args.bundle, args.site, args.output, args.with_previous,
                        calibration_method=args.calibration_method)
     return {"ok": 0, "incomplete": 2, "error": 1}[report["status"]]
 
