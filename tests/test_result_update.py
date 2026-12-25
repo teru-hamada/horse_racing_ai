@@ -177,7 +177,52 @@ def test_invalid_period_is_rejected(start, end, max_days):
 
 def test_saved_state_preserves_scan_gaps():
     state = {'cursor': '2026-08-02', 'days': {'2026-08-08': {'status': 'completed'}}}
-    assert update.plan_dates(state, None, None, date(2026, 10, 23), 7) == [date(2026, 8, day) for day in range(3, 10)]
+    assert update.plan_dates(state, None, None, date(2026, 10, 23), 7) == [
+        date(2026, 10, day) for day in (22, 21, 20, 19)
+    ] + [date(2026, 8, day) for day in (3, 4, 5)]
+
+
+def test_blocked_week_does_not_hide_next_weekend():
+    state = {'cursor': '2026-12-18', 'days': {
+        f'2026-12-{d}': {'status': 'no_races'} for d in range(21, 26)}}
+    plan = update.plan_dates(state, None, None, date(2026, 12, 28), 7)
+    assert plan == [date(2026, 12, d) for d in (27, 26, 20, 19)]
+    assert update.plan_dates(state, None, None, date(2026, 12, 28), 1) == plan[:1]
+    assert update.plan_dates(state, date(2026, 12, 21), date(2026, 12, 21),
+                             date(2026, 12, 28), 7) == [date(2026, 12, 21)]
+
+
+def test_forbidden_is_not_retried_immediately(monkeypatch):
+    response = requests.Response()
+    response.status_code = 403
+    monkeypatch.setattr(update.time, 'sleep', lambda _: pytest.fail('403 should not retry'))
+    with pytest.raises(requests.HTTPError):
+        update.request_with_retry(response.raise_for_status)
+
+
+def test_auto_saves_new_results_and_retries_only_gap(source, tmp_path, monkeypatch):
+    # Aug 8 is blocked, Aug 9 succeeds. Completed days must survive the retry.
+    state = {'format': 1, 'anchor': '2026-08-02', 'cursor': '2026-08-02',
+             'days': {f'2026-08-0{d}': {'status': 'no_races'} for d in range(3, 8)}}
+    (source / update.STATE_FILE).write_text(json.dumps(state))
+    original = Collector.race_ids_for_date
+    def blocked(self, day, *args, **kwargs):
+        if day.day == 8:
+            response = requests.Response()
+            response.status_code = 403
+            response.raise_for_status()
+        return original(self, day, *args, **kwargs)
+    monkeypatch.setattr(Collector, 'race_ids_for_date', blocked)
+    def automatic(root, n):
+        return update.update(root, tmp_path / f'out{n}', tmp_path / f'work{n}',
+                             today=date(2026, 8, 11), collector_factory=Collector, parser_factory=Parser)
+    first = automatic(source, 1)
+    assert first['cursor'] == '2026-08-07' and first['updated_days'] == 1
+    assert first['status'] == 'incomplete' and first['database_changed']
+    monkeypatch.setattr(Collector, 'race_ids_for_date', original)
+    second = automatic(tmp_path / 'out1', 2)
+    assert [d['date'] for d in second['days']] == ['2026-08-08']
+    assert second['cursor'] == '2026-08-10' and second['status'] == 'ok'
 
 
 def test_stage_only_replaces_snapshot_files_and_keeps_workflow(source, tmp_path, monkeypatch):

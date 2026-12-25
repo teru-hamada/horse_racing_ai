@@ -33,8 +33,8 @@ def request_with_retry(operation):
     for attempt in range(3):
         try:
             return operation()
-        except requests.RequestException:
-            if attempt == 2:
+        except requests.RequestException as exc:
+            if attempt == 2 or (exc.response is not None and exc.response.status_code == 403):
                 raise
             time.sleep(2 ** (attempt + 1))
 
@@ -94,9 +94,22 @@ def plan_dates(state, start, end, today, max_days):
     yesterday = today - timedelta(days=1)
     if (start is None) != (end is None):
         raise ValueError('Start and end must both be specified')
-    first = start or date.fromisoformat(state['cursor']) + timedelta(days=1)
-    last = end or min(yesterday, first + timedelta(days=max_days - 1))
-    if start is not None and (last < first or last > yesterday):
+    if start is None:
+        cursor = date.fromisoformat(state['cursor'])
+        saved = state.get('days', {})
+        pending = []
+        day = yesterday
+        while day > cursor:
+            if saved.get(str(day), {}).get('status') not in {'completed', 'no_races'}:
+                pending.append(day)
+            day -= timedelta(days=1)
+        # Preserve capacity for old gaps without blocking newly completed racing days.
+        if len(pending) <= max_days:
+            return pending
+        recent = (max_days + 1) // 2
+        return pending[:recent] + list(reversed(pending))[:max_days - recent]
+    first, last = start, end
+    if last < first or last > yesterday:
         raise ValueError('Only completed past calendar days can be requested')
     if last < first:
         return []
