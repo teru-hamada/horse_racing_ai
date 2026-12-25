@@ -147,9 +147,11 @@ def _write_index(site_dir: Path) -> Path:
         )
     else:
         links = '<p class="empty">公開済みの予想はまだありません。</p>'
+    performance = ('<a class="back" href="trial_results.html">買い目の検証成績 →</a>　'
+                   if (site_dir / "trial_results.html").is_file() else "")
     body = f"""<header><div class="eyebrow">Horse Racing AI</div><h1>開催日別<br>レース予想</h1>
 <p class="lead">各レースの3着以内確率を、開催日ごとに掲載しています。</p>
-<a class="back" href="job-status.html">ジョブ実行状況 →</a></header>{links}"""
+{performance}<a class="back" href="job-status.html">ジョブ実行状況 →</a></header>{links}"""
     index_path = site_dir / "index.html"
     index_path.write_text(_page("競馬予想AI", body), encoding="utf-8")
     return index_path
@@ -299,6 +301,18 @@ def build_prediction_site(
                     '推定回収率110%以上かつ券種別最低的中確率を満たす候補から、'
                     '複勝・ワイドを優先。範囲オッズは下限値を使用しています。</p></section>'
                 )
+            if {"trial_a", "trial_b"} <= set(race_bets):
+                lines = []
+                for flag, label in (("trial_a", "検証A・AI6位以内"), ("trial_b", "検証B・Aのうち20倍未満")):
+                    picks = []
+                    for ticket in race_bets.loc[race_bets[flag].astype(bool)].itertuples():
+                        detail = f"馬番 {_text(ticket.selection)}（{ticket.odds_used:.1f}倍）"
+                        if has_comparison:
+                            detail += f" {_text(ticket.bet_result)}・払戻 {_number(ticket.payout_per_100, 0)}円"
+                        picks.append(detail)
+                    lines.append(f"<li>{label}　{' ／ '.join(picks) or '見送り'}</li>")
+                bet_block += ('<section class="bets"><strong>複勝の並行検証（各100円・補充なし）</strong><ul>'
+                              + "".join(lines) + "</ul></section>")
         trial_block = ""
         if trial_rows is not None:
             items = []
@@ -395,11 +409,15 @@ def build_prediction_site(
             f'{bet_return_text}{trial_return_text}'
             f'{failure_text}</section>'
         )
+    performance = ""
+    if bet_recommendations is not None and {"trial_a", "trial_b"} <= set(bet_recommendations):
+        performance = _import_module("src.60_publication.trial_performance").day_panel(
+            site_dir, date_text, bet_recommendations, has_comparison)
     # この生成runで共通に付与する生成日時。行ごとにばらつかせない。
     generated_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
     body = f"""<a class="back" href="../index.html">← 開催日一覧</a><header><div class="eyebrow">Daily Predictions</div>
 <h1>{date_text}</h1><p class="lead">開催日単位の全レース予想</p></header>
-{comparison_block}{''.join(race_sections)}<p class="meta">生成日時: {escape(generated_at)}</p>"""
+{comparison_block}{performance}{''.join(race_sections)}<p class="meta">生成日時: {escape(generated_at)}</p>"""
     page_path = prediction_dir / f"{date_text}.html"
     page_path.write_text(_page(f"{date_text} 競馬予想", body), encoding="utf-8")
     _write_index(site_dir)

@@ -160,3 +160,29 @@ def test_rejects_incomplete_or_inconsistent_results_without_touching_site(tmp_pa
     with pytest.raises(ValueError): prepare_publication(results, site)
     assert list(site.iterdir()) == [site / "index.html"]
     assert (site / "index.html").read_bytes() == b"keep"
+
+
+def test_freeze_place_trials_at_publication(tmp_path, results):
+    trial = _import_module("src.40_ai_modeling.win_ticket_trial")
+    p = pd.read_csv(results / "predictions.csv", dtype={"race_id": str})
+    card = tmp_path / "card.html"
+    card.write_text("14:30発走", encoding="utf8")
+    odds = pd.DataFrame({"race_id": p.race_id, "bet_type": "win", "selection_1": 1,
+                         "odds_min": 3., "fetched_at": "2026-09-19T04:00:00Z"})
+    trial.decide(p, odds, model_id="m", card_path=card,
+                 decision_at="2026-09-19T13:10:00+09:00").to_csv(results / trial.FILE, index=False)
+    pd.DataFrame([dict(race_id=p.race_id.iloc[0], bet_type="place", selection="1",
+                       bet_type_label="複勝", estimated_probability=.5, odds_used=3.,
+                       recommendation_score=150., recovery_rate_percent=150.,
+                       bet_type_reliability=1., expected_profit_per_100=50.)]).to_csv(
+                           results / "bets.csv", index=False)
+    path = results / "date_report.json"
+    report = json.loads(path.read_text(encoding="utf8"))
+    report["races"][0]["bet_rows"] = 1
+    path.write_text(json.dumps(report), encoding="utf8")
+    site = tmp_path / "docs"
+    prepare_publication(results, site)
+    plan = pd.read_csv(site / "predictions/2026-09-19_bets.csv")
+    assert plan.trial_a.tolist() == plan.trial_b.tolist() == [True]
+    html = (site / "predictions/2026-09-19.html").read_text(encoding="utf8")
+    assert "検証A 1点" in html and "検証B 1点" in html and "馬番 1（3.0倍）" in html

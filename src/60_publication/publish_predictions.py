@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from .static_site import build_prediction_site
+from .trial_performance import freeze
 trial_api = import_module('src.40_ai_modeling.win_ticket_trial')
 
 
@@ -76,6 +77,8 @@ def prepare_publication(results: Path, site: Path) -> list[str]:
         raise ValueError("単勝検証CSVがありません。")
     trial_source = existing_trial if existing_trial.is_file() else trial_source
     trial = trial_api.load(trial_source, predictions)
+    if trial is not None:
+        selected = freeze(trial_api.before_post(selected, trial), predictions)
     trial_options = {"win_trial": trial} if trial is not None else {}
 
     # Prepare the complete site elsewhere first; failures leave published files alone.

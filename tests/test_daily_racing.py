@@ -150,6 +150,10 @@ def test_win_trial_publishes_separate_results(tmp_path, prior_site):
                                    decision_at="2026-09-19T13:10:00+09:00")
     saved = target / f"{day}_{daily.trial_api.FILE}"
     frame.to_csv(saved, index=False)
+    plan_path = target / f"{day}_bets.csv"
+    plan = pd.read_csv(plan_path, dtype={"race_id": str, "selection": str})
+    plan = _import_module("src.60_publication.trial_performance").freeze(plan, predictions)
+    plan.to_csv(plan_path, index=False)
     original = saved.read_bytes()
     output = tmp_path / "run"
     output.mkdir()
@@ -164,6 +168,12 @@ def test_win_trial_publishes_separate_results(tmp_path, prior_site):
     assert saved.read_bytes() == original
     page = (target / f"{day}.html").read_text(encoding="utf-8")
     assert "検証用の買い目（単勝最大1点）" in page
+    assert "検証A・AI6位以内" in page and "見送り" in page
+    assert "最大ドローダウン" in page and "2026-09-19まで" in page
+    history = pd.read_csv(prior_site / "trial_history.csv").set_index("method")
+    assert history.loc["main", "total_profit"] == 200
+    assert history.loc["trial_b", "total_tickets"] == 0
+    assert history.loc["top3", "total_roi"] == 300
     assert "おすすめ買い目を購入" in page
     assert (target / f"{day}_{daily.trial_api.RESULT_FILE}").is_file()
 

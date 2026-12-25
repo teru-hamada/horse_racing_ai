@@ -209,8 +209,6 @@ def prepare_daily_publication(output: Path, site: Path) -> bool:
         # 公開ファイルを検証・生成する一時ディレクトリ。既存サイトを先に変更しないために使う。
         staged = Path(temporary) / "docs"
         shutil.copytree(site, staged)
-        if report["tasks"]["prediction"]["status"] == "ok":
-            prepare_publication(output / "prediction", staged)
         task = report["tasks"].get("comparison", {})
         if task.get("status") == "ok":
             root = output / "comparison"
@@ -240,15 +238,18 @@ def prepare_daily_publication(output: Path, site: Path) -> bool:
             comparison = pd.read_csv(root / "comparison.csv", dtype={"race_id": str, "horse_id": str})
             trial = trial_api.load(root / trial_name, predictions)
             trial_options = {"win_trial": trial} if trial is not None else {}
-            build_prediction_site(predictions, day, predictions.model_run_id.iloc[0], staged,
-                                  comparison=comparison, comparison_summary=comparison_report["summary"],
-                                  bet_recommendations=bets, **trial_options)
             for source, target in (("comparison.csv", f"{day}_comparison.csv"), ("bets_results.csv", f"{day}_bets_results.csv")):
                 shutil.copy2(root / source, staged / "predictions" / target)
             if trial is not None:
                 trial_judged, _ = trial_api.settle(trial, comparison_report["summary"])
                 trial_judged.to_csv(staged / "predictions" / f"{day}_{trial_api.RESULT_FILE}",
                                     index=False, encoding="utf-8-sig")
+            _import_module("src.60_publication.trial_performance").update(staged)
+            build_prediction_site(predictions, day, predictions.model_run_id.iloc[0], staged,
+                                  comparison=comparison, comparison_summary=comparison_report["summary"],
+                                  bet_recommendations=bets, **trial_options)
+        if report["tasks"]["prediction"]["status"] == "ok":
+            prepare_publication(output / "prediction", staged)
         pattern = '<p class="meta">生成日時: [^<]*</p>'.encode("utf-8")
         for source in staged.rglob("*"):
             # 最新版の必須成果物が欠けた場合は、古いモデルへ自動切替せず不足を通知する。
