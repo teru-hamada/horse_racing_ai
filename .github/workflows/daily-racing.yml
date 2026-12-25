@@ -196,6 +196,20 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
+      - name: Seal validation data for private import
+        id: validation
+        if: ${{ !cancelled() && steps.site_upload.outcome == 'success' }}
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/box-lib" PyNaCl==1.6.2
+          PYTHONPATH="$RUNNER_TEMP/box-lib" python scripts/export_validation.py
+      - name: Transfer sealed validation data
+        if: ${{ !cancelled() && steps.validation.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: validation-box-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validation.box
+          retention-days: 30
+          if-no-files-found: error
 
   # 別のVMで公開ファイルだけを検査・登録する。非公開データや鍵、pip環境は渡さない。
   publish:
