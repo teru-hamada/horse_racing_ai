@@ -103,6 +103,8 @@ def test_static_prediction_site_includes_top_three_bets(tmp_path):
     )
     html = page.read_text(encoding="utf-8")
 
+    assert "grid-template-columns:minmax(max-content,1fr)" in html
+    assert ".race-content>.bets,.race-content>table{width:100%;min-width:0}" in html
     assert ".bets{width:max-content;min-width:100%" in html
     assert "AIおすすめ買い目 上位3つ" in html
     assert "推定的中確率" in html
