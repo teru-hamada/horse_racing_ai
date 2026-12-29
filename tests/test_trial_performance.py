@@ -57,3 +57,23 @@ def test_unconfirmed_and_empty():
     with pytest.raises(ValueError):
         list(perf.daily("2026-01-01", bets, wins))
     assert all(row["roi"] is None for row in perf.daily("2026-01-01", bets.iloc[:0], wins))
+
+
+def test_mid_starts_without_backfill(tmp_path):
+    root = tmp_path / "predictions"
+    root.mkdir()
+    bets = sample()
+    wins = bets.iloc[:1].assign(variant="top3", status="skipped")
+    for day in ("2026-12-01", "2026-12-02"):
+        if day.endswith("02"):
+            mid = wins.assign(variant=perf.trial_api.MID, status="selected", bet_type="win",
+                              stake_yen=100, payout_yen=1500, bet_result="的中")
+            wins = pd.concat([wins, mid], ignore_index=True)
+        bets.to_csv(root / f"{day}_bets_results.csv", index=False)
+        wins.to_csv(root / f"{day}_win_trial_results.csv", index=False)
+    perf.update(tmp_path)
+    history = pd.read_csv(tmp_path / "trial_history.csv")
+    assert history[history.method.eq(perf.trial_api.MID)].total_profit.tolist() == [1400]
+    assert "2026-12-02開始" in (tmp_path / "trial_results.html").read_text(encoding="utf8")
+    panel = perf.day_panel(tmp_path, day, bets, True, wins)
+    assert "対象 1点" in panel and "1500.0%" in panel

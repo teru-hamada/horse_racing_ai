@@ -3,10 +3,10 @@ from datetime import date
 
 import pandas as pd
 
-from .static_site import _page, initialize_prediction_site
+from .static_site import _page, initialize_prediction_site, trial_api
 
 LABELS = {"main": "現行", "trial_a": "A・複勝6位以内", "trial_b": "B・Aのうち20倍未満",
-          "top3": "単勝 Top3", "ranker": "単勝 Ranker"}
+          "top3": "単勝 Top3", "ranker": "単勝 Ranker", trial_api.MID: trial_api.VARIANTS[trial_api.MID]}
 FLAGS = {"trial_a", "trial_b"}
 
 
@@ -34,9 +34,11 @@ def daily(day, bets, wins):
     groups = {"main": bets}
     for key in FLAGS:
         groups[key] = bets.loc[bets[key].astype(bool)]
-    for key in ("top3", "ranker"):
+    for key in trial_api.VARIANTS:
         groups[key] = wins.loc[wins.variant.eq(key) & wins.status.eq("selected")]
     for key in LABELS:
+        if key == trial_api.MID and not wins.variant.eq(key).any():
+            continue
         group = groups[key]
         if (not group.bet_result.isin(["的中", "不的中", "返還"]).all()
                 or group.payout_yen.isna().any() or not group.stake_yen.gt(0).all()):
@@ -81,19 +83,22 @@ def update(site):
     frame.to_csv(site / "trial_history.csv", index=False, encoding="utf-8-sig",
                  float_format="%.4f", lineterminator="\n")
     items = []
-    for row in frame.tail(len(LABELS)).itertuples():
+    for row in frame.drop_duplicates("method", keep="last").itertuples():
         roi = f"{row.total_roi:.1f}%" if row.total_cost else "—"
         items.append(f"<tr><td>{LABELS[row.method]}</td><td>{row.total_races}</td>"
                      f"<td>{row.total_tickets}</td><td>{row.total_hits}</td><td>{row.total_refunds}</td>"
                      f"<td>{row.total_cost:,}</td><td>{row.total_payout:,}</td>"
                      f"<td>{row.total_profit:+,}</td><td>{roi}</td><td>{row.max_drawdown:,}</td></tr>")
+    mid_days = frame.loc[frame.method.eq(trial_api.MID), "day"]
+    mid_note = (f"<p>D AI本命・中穴単勝（{mid_days.min()}開始）は{trial_api.MID_RULE}のときだけ、"
+                "発走前に1点100円で固定します。</p>" if not mid_days.empty else "")
     body = f"""<a class="back" href="index.html">← 開催日一覧</a><header><h1>買い目の検証成績</h1>
 <p>{frame.day.min()} ～ {frame.day.max()} ／ 照合済み {frame.day.nunique()}開催日・金額は円</p></header>
 <div style="overflow-x:auto"><table><thead><tr><th>方式</th><th>購入レース</th><th>点数</th>
 <th>的中</th><th>返還</th><th>購入</th><th>払戻</th><th>累計収支</th><th>回収率</th>
 <th>最大ドローダウン</th></tr></thead><tbody>{''.join(items)}</tbody></table></div>
 <p>Aは現行の推奨買い目からAI予想6位以内の複勝を選び、Bはさらに取得時の複勝下限オッズが20倍未満のものに限定します。
-各100円で補充なし。各方式は独立した検証です。</p>
+各100円で補充なし。各方式は独立した検証です。</p>{mid_note}
 <p>検証開始後の精算済みデータを集計。返還は払戻に含め、的中には含めません。
 最大ドローダウンは初期収支0円を含む開催日終了時点の累計収支の最高値からの最大下落額です。</p>
 <a class="back" href="trial_history.csv">日別・累計成績をCSVでダウンロード</a>"""
@@ -101,10 +106,15 @@ def update(site):
     initialize_prediction_site(site)
 
 
-def day_panel(site, day, bets, settled):
+def day_panel(site, day, bets, settled, wins=None):
     counts = " ／ ".join(f"検証{key[-1].upper()} {int(bets[key].sum())}点" for key in sorted(FLAGS))
     body = (f'<section class="bets"><h2>複勝の並行検証</h2><p>{counts}</p>'
             '<p>Aは推奨複勝のうちAI予想6位以内、Bはさらに20倍未満。各100円、対象外の補充なし。</p>')
+    if wins is not None and wins.variant.eq(trial_api.MID).any():
+        mid = wins.loc[wins.variant.eq(trial_api.MID)]
+        body += (f'<h2>{LABELS[trial_api.MID]}</h2><p>{trial_api.MID_RULE}のときだけ単勝100円。'
+                 f'対象 {mid.status.eq("selected").sum()}点 ／ 見送り {mid.status.eq("skipped").sum()}件 ／ '
+                 f'データ不足 {mid.status.eq("unavailable").sum()}件</p>')
     history = site / "trial_history.csv"
     if not history.exists():
         return body + "<p>初回の結果照合後に累計成績を掲載します。</p></section>"

@@ -3478,7 +3478,7 @@ elif page == "レース予想":
                     if trial is None:
                         st.info("この予想には単勝検証の記録がありません。")
                     else:
-                        st.caption("推定回収率115%以上から各案1点・100円を想定して検証します。")
+                        st.caption(f"B・Cは推定回収率115%以上。Dは{win_ticket_trial.MID_RULE}。各案最大1点・100円の想定です。")
                         _show_win_trial(trial)
 
                     # 「この日の全レースを確定結果と比較」が押された実行回だけ、以下の操作を行う。

@@ -12,7 +12,9 @@ import pandas as pd
 FILE = "win_trial.csv"
 RESULT_FILE = "win_trial_results.csv"
 THRESHOLD = 115.0
-VARIANTS = {"top3": "B 現行方式・単勝", "ranker": "C 順位モデル・単勝"}
+MID = "favorite_mid"
+VARIANTS = {"top3": "B 現行方式・単勝", "ranker": "C 順位モデル・単勝", MID: "D AI本命・中穴単勝"}
+MID_RULE = "AI予想1位の単勝が10.0倍以上20.0倍未満"
 STATUS = {"selected": "単勝100円", "skipped": "見送り", "unavailable": "判定データ不足"}
 JST = timezone(timedelta(hours=9))
 KEYS = ["race_id", "horse_number"]
@@ -78,7 +80,7 @@ def decide(predictions, odds, *, model_id, rank_predictions=None, rank_model_id=
         valid_snapshot = (len(fetched) == len(race_odds) > 0 and fetched.notna().all()
                           and fetched.nunique() == 1 and post_time is not None
                           and fetched.iloc[0] <= now < pd.Timestamp(post_time))
-        ids = {"top3": str(model_id), "ranker": rank_model_id}
+        ids = {"top3": str(model_id), "ranker": rank_model_id, MID: str(model_id)}
         for variant in VARIANTS:
             row = {
                 "race_id": str(race_id), "race_date": race_date, "variant": variant,
@@ -88,6 +90,17 @@ def decide(predictions, odds, *, model_id, rank_predictions=None, rank_model_id=
             }
             if not valid_snapshot or not (np.isfinite(joined.odds_used) & joined.odds_used.ge(1)).fillna(False).all():
                 row["reason"] = "発走前の全頭分の単勝オッズを確認できません"
+            elif variant == MID:
+                first = joined.loc[race.prediction_rank.eq(1)] if "prediction_rank" in race else joined.iloc[:0]
+                if len(first) != 1:
+                    row["reason"] = "AI予想1位を特定できません"
+                else:
+                    horse = first.iloc[0]
+                    row["odds_used"] = float(horse.odds_used)
+                    if 10 <= horse.odds_used < 20:
+                        row.update(status="selected", selection=str(int(horse.horse_number)), stake_yen=100)
+                    else:
+                        row.update(status="skipped", reason=f"AI予想1位の単勝{horse.odds_used:.1f}倍は対象外")
             else:
                 if variant == "top3":
                     p = pd.to_numeric(joined.top3_probability, errors="coerce")
@@ -137,23 +150,35 @@ def load(path, predictions):
     if not path.is_file():
         return None
     frame = pd.read_csv(path, dtype={"race_id": str, "selection": str, "model_id": str})
-    expected = {(str(race_id), variant) for race_id in predictions.race_id.unique() for variant in VARIANTS}
+    # D導入前に固定したファイルには新しい買い目を補わない。
+    variants = set(VARIANTS)
+    if "variant" in frame and not frame.variant.eq(MID).any():
+        variants.remove(MID)
+    expected = {(str(race_id), variant) for race_id in predictions.race_id.unique() for variant in variants}
     if (not set(COLUMNS) <= set(frame) or frame.duplicated(["race_id", "variant"]).any()
             or set(zip(frame.race_id, frame.variant)) != expected or not frame.status.isin(STATUS).all()):
         raise ValueError("単勝検証CSVの対象レース・方式・状態が不正です")
     if not frame.race_date.eq(pd.Timestamp(predictions.race_date.iloc[0]).date().isoformat()).all():
         raise ValueError("単勝検証CSVの開催日が不正です")
     selected = frame.loc[frame.status.eq("selected")]
+    scored = selected.loc[selected.variant.ne(MID)]
+    mid = selected.loc[selected.variant.eq(MID)]
+    if not mid.empty:
+        first = predictions.loc[predictions.prediction_rank.eq(1)]
+        leaders = set(zip(first.race_id.astype(str), first.horse_number.astype(int).astype(str)))
+        if (first.race_id.duplicated().any() or not set(zip(mid.race_id, mid.selection)) <= leaders
+                or not mid.odds_used.between(10, 20, inclusive="left").all()):
+            raise ValueError("中穴単勝の予想順位またはオッズが不正です")
     non_selected = frame.loc[~frame.status.eq("selected")]
     candidates = set(zip(predictions.race_id.astype(str), predictions.horse_number.astype(int).astype(str)))
     if (not frame.bet_type.eq("win").all() or not non_selected.stake_yen.eq(0).all()
             or not non_selected.selection.isna().all()
             or not set(zip(selected.race_id, selected.selection)) <= candidates
-            or not selected.stake_yen.eq(100).all() or not selected.estimated_probability.between(0, 1).all()
+            or not selected.stake_yen.eq(100).all() or not scored.estimated_probability.between(0, 1).all()
             or not np.isfinite(selected.odds_used).all() or not selected.odds_used.ge(1).all()
-            or not selected.recovery_rate_percent.round(10).ge(THRESHOLD).all()
-            or not np.allclose(selected.recovery_rate_percent,
-                               selected.estimated_probability * selected.odds_used * 100)
+            or not scored.recovery_rate_percent.round(10).ge(THRESHOLD).all()
+            or not np.allclose(scored.recovery_rate_percent,
+                               scored.estimated_probability * scored.odds_used * 100)
             or selected.model_id.isna().any()):
         raise ValueError("単勝検証CSVの買い目が不正です")
     for row in selected.itertuples():

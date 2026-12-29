@@ -319,7 +319,8 @@ def build_prediction_site(
             for ticket in trial_rows.loc[trial_rows.race_id.astype(str).eq(str(race_id))].itertuples():
                 label = trial_api.VARIANTS[ticket.variant]
                 if ticket.status == "selected":
-                    detail = (
+                    detail = (f"AI予想1位・馬番 {_text(ticket.selection)}・100円・{ticket.odds_used:.1f}倍"
+                              if ticket.variant == trial_api.MID else
                         f"馬番 {_text(ticket.selection)}・100円・"
                         f"勝率 {ticket.estimated_probability:.1%}・{ticket.odds_used:.1f}倍・"
                         f"推定回収率 {ticket.recovery_rate_percent:.1f}%"
@@ -329,9 +330,10 @@ def build_prediction_site(
                 else:
                     detail = f"{trial_api.STATUS[ticket.status]}（{_text(ticket.reason)}）"
                 items.append(f"<li>{_text(label)} — {detail}</li>")
+            mid_note = f"Dは{trial_api.MID_RULE}。" if trial_rows.variant.eq(trial_api.MID).any() else ""
             trial_block = (
                 '<section class="bets"><strong>検証用の買い目（単勝最大1点）</strong>'
-                '<p class="bets-note">発走前に固定した想定購入。基準は推定回収率115%以上。</p><ul>'
+                f'<p class="bets-note">発走前に固定した想定購入。B・Cは推定回収率115%以上。{mid_note}</p><ul>'
                 + "".join(items) + "</ul></section>"
             )
         race_sections.append(
@@ -412,7 +414,7 @@ def build_prediction_site(
     performance = ""
     if bet_recommendations is not None and {"trial_a", "trial_b"} <= set(bet_recommendations):
         performance = _import_module("src.60_publication.trial_performance").day_panel(
-            site_dir, date_text, bet_recommendations, has_comparison)
+            site_dir, date_text, bet_recommendations, has_comparison, trial_rows)
     # この生成runで共通に付与する生成日時。行ごとにばらつかせない。
     generated_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
     body = f"""<a class="back" href="../index.html">← 開催日一覧</a><header><div class="eyebrow">Daily Predictions</div>
