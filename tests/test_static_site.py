@@ -103,12 +103,12 @@ def test_static_prediction_site_includes_top_three_bets(tmp_path):
     )
     html = page.read_text(encoding="utf-8")
 
-    assert "grid-template-columns:minmax(max-content,1fr)" in html
-    assert ".race-content>.bets,.race-content>table{width:100%;min-width:0}" in html
-    assert ".bets{width:max-content;min-width:100%" in html
+    assert '<div class="table-scroll"><table>' in html
+    assert '<div class="table-scroll runners"><table>' in html
+    assert ".table-scroll{display:block;overflow-x:auto}" in html
     assert "AIおすすめ買い目 上位3つ" in html
     assert "推定的中確率" in html
-    assert '<td class="prob">40.0%（重み付け補正）</td>' in html
+    assert '<td class="prob">40.0%<span>（重み付け補正）</span></td>' in html
     assert "<td>60.0%</td>" in html
     assert predictions.loc[0, "top3_probability"] == 0.7
     assert html.count("100円当たり期待損益") == 1

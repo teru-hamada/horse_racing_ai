@@ -25,12 +25,30 @@ format_display_top3_probability = _import_module(
 _STYLE = """
 :root{color-scheme:dark;--bg:#07130f;--panel:#10251d;--line:#25483a;--text:#f4f7f5;--muted:#a9bdb5;--accent:#38d996;--gold:#ffd166}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#163b2c 0,var(--bg) 42%);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP",sans-serif}
-main{width:100%;margin:0;padding:42px 28px 80px}header{margin-bottom:30px}.eyebrow{color:var(--accent);font-size:.78rem;font-weight:800;letter-spacing:.16em;text-transform:uppercase}h1{font-size:clamp(2rem,6vw,4.5rem);line-height:1;margin:.25em 0}.lead,.meta{color:var(--muted)}.race{width:100%;background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--line);border-radius:18px;box-shadow:0 18px 50px #0004;margin:16px 0;overflow:hidden}.race>summary{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:22px 24px;cursor:pointer;font-size:1.25rem;font-weight:800;list-style:none}.race.graded>summary{color:var(--gold)}.race>summary::-webkit-details-marker{display:none}.race>summary::after{content:"＋";color:var(--accent);font-size:1.5rem}.race[open]>summary::after{content:"−"}.race[open]>summary{border-bottom:1px solid var(--line)}.race-content{width:100%;padding:20px 24px 24px;overflow-x:auto}.race-head{display:flex;align-items:center;justify-content:space-between;gap:14px}.course{color:var(--accent);font-weight:800}table{width:100%;min-width:760px;border-collapse:collapse;margin-top:18px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:13px 10px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:.78rem}.rank{font-size:1.1rem;font-weight:900}.prob{color:var(--gold);font-weight:800}.top3 td{background:#38d9960c}.back{display:inline-block;color:var(--accent);margin-bottom:18px;text-decoration:none}.empty{padding:50px 0;color:var(--muted)}footer{margin-top:36px;color:var(--muted);font-size:.8rem}@media(max-width:720px){main{padding:28px 4px 60px}.race>summary{padding:18px 16px;font-size:1.05rem}.race-content{padding:14px 4px 18px;display:grid;grid-template-columns:minmax(max-content,1fr)}.race-content>.bets,.race-content>table{width:100%;min-width:0}.race-content>table :is(th,td){padding:13px 8px}.race-content>table tr>:nth-child(3){min-width:10em}th,td{white-space:nowrap}.race-head{align-items:start;flex-direction:column}}
+main{width:100%;margin:0;padding:42px 28px 80px}header{margin-bottom:30px}.eyebrow{color:var(--accent);font-size:.78rem;font-weight:800;letter-spacing:.16em;text-transform:uppercase}h1{font-size:clamp(2rem,6vw,4.5rem);line-height:1;margin:.25em 0}.lead,.meta{color:var(--muted)}.race{width:100%;background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--line);border-radius:18px;box-shadow:0 18px 50px #0004;margin:16px 0;overflow:hidden}.race>summary{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:22px 24px;cursor:pointer;font-size:1.25rem;font-weight:800;list-style:none}.race.graded>summary{color:var(--gold)}.race>summary::-webkit-details-marker{display:none}.race>summary::after{content:"＋";color:var(--accent);font-size:1.5rem}.race[open]>summary::after{content:"−"}.race[open]>summary{border-bottom:1px solid var(--line)}.race-content{width:100%;padding:20px 24px 24px;overflow-x:auto}.race-head{display:flex;align-items:center;justify-content:space-between;gap:14px}.course{color:var(--accent);font-weight:800}table{width:100%;min-width:760px;border-collapse:collapse;margin-top:18px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:13px 10px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:.78rem}.rank{font-size:1.1rem;font-weight:900}.prob{color:var(--gold);font-weight:800}.top3 td{background:#38d9960c}.back{display:inline-block;color:var(--accent);margin-bottom:18px;text-decoration:none}.empty{padding:50px 0;color:var(--muted)}footer{margin-top:36px;color:var(--muted);font-size:.8rem}
 """
 
 _STYLE += """
 .comparison-summary{display:flex;flex-wrap:wrap;gap:10px 22px;padding:18px 22px;margin:0 0 24px;background:#10251dcc;border:1px solid var(--line);border-radius:14px}.comparison-summary strong{width:100%;color:var(--gold)}.comparison-summary span{color:var(--muted)}.comparison-summary .failures{width:100%;color:#ffb4a8}.hit{color:var(--accent);font-weight:800}.miss{color:#ffb4a8}
 .bets{width:max-content;min-width:100%;margin:0 0 24px;padding:16px 18px;border:1px solid #ffd16666;border-radius:12px;background:#ffd1660a}.bets h3{margin:0 0 8px;color:var(--gold)}.bets table{margin-top:8px;min-width:680px}.bets-note{color:var(--muted);font-size:.8rem}
+.table-scroll{display:contents}
+@media(max-width:720px){
+main{padding:28px 4px 60px;overflow-wrap:anywhere}
+.race>summary{padding:18px 16px;font-size:1.05rem}
+.race-content{padding:14px 4px 18px}
+.race-head{align-items:start;flex-direction:column}
+main .bets{width:100%;min-width:0;padding:12px;margin-bottom:16px}
+.bets ul{padding-left:1.3em}
+.bets li+li{margin-top:8px}
+.table-scroll{display:block;overflow-x:auto}
+th,td{white-space:nowrap;padding:10px 6px}
+.runners table{width:max-content;min-width:100%;font-size:14px}
+.runners :is(th,td){padding:10px 4px}
+.runners th{font-size:12px}
+.runners .rank{font-size:15px}
+.runners .prob span{display:block;font-size:10px;color:var(--muted);font-weight:400}
+.runners tr>:nth-child(3){white-space:normal;max-width:clamp(90px,calc(100vw - 206px),10em)}
+}
 """
 
 
@@ -222,6 +240,7 @@ def build_prediction_site(
                 runner.top3_probability,
                 getattr(runner, "calibration_class_weight_probability", None),
             )
+            probability = probability.replace("（重み付け補正）", "<span>（重み付け補正）</span>")
             comparison_cells = ""
             if has_comparison:
                 finish_position = getattr(runner, "finish_position", pd.NA)
@@ -287,7 +306,7 @@ def build_prediction_site(
                 )
                 bet_block = (
                     '<section class="bets"><h3>AIおすすめ買い目 上位3つ</h3>'
-                    '<table><thead><tr>'
+                    '<div class="table-scroll"><table><thead><tr>'
                     + ('<th>的中結果</th>' if has_comparison else '')
                     + '<th>券種</th><th>買い目</th>'
                     '<th>推定的中確率</th><th>使用オッズ</th>'
@@ -295,7 +314,7 @@ def build_prediction_site(
                     '<th>100円当たり期待損益</th><th>購入額</th>'
                     + ('<th>払戻金</th>' if has_comparison else '')
                     +
-                    f'</tr></thead><tbody>{bet_rows}</tbody></table>'
+                    f'</tr></thead><tbody>{bet_rows}</tbody></table></div>'
                     '<p class="bets-note">おすすめスコア＝推定回収率×券種適合度。'
                     '複勝以外はPlackett-Luce法による近似値。'
                     '推定回収率110%以上かつ券種別最低的中確率を満たす候補から、'
@@ -339,10 +358,10 @@ def build_prediction_site(
         race_sections.append(
             f'<details class="{race_class}"><summary>{_text(first["course_name"])} {race_number}R {_text(first["race_name"])}</summary>'
             f'<div class="race-content">{bet_block}{trial_block}'
-            '<table><thead><tr><th>予測</th><th>馬番</th><th>馬名</th><th>3着以内確率</th>'
+            '<div class="table-scroll runners"><table><thead><tr><th>予測</th><th>馬番</th><th>馬名</th><th>3着以内確率</th>'
             + ('<th>実着順</th><th>判定</th>' if has_comparison else '')
             + '<th>オッズ</th><th>期待値指数</th><th>騎手</th></tr></thead>'
-            f'<tbody>{"".join(rows)}</tbody></table></div></details>'
+            f'<tbody>{"".join(rows)}</tbody></table></div></div></details>'
         )
     comparison_block = ""
     if has_comparison:
