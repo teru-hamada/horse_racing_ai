@@ -24,8 +24,11 @@
     const payload = await response.json();
     if (!Array.isArray(payload.workflow_runs)) throw new Error("Invalid response");
     // 別ブランチや別イベントを混ぜず、定期・手動の日次実行の最新7件だけを表示する。
+    const omitted = new Set((notice.dataset.omitted || "").split(","));
     const runs = payload.workflow_runs.filter(run =>
-      ["schedule", "workflow_dispatch"].includes(run.event) && run.head_branch === notice.dataset.branch
+      ["schedule", "workflow_dispatch"].includes(run.event) && run.head_branch === notice.dataset.branch &&
+      !(omitted.has(`${run.id}:${run.run_attempt}`) &&
+        (run.conclusion === "success" || run.status === "in_progress"))
     ).slice(0, 7);
     // 公開APIには予想・照合件数がないため、同じ実行IDと試行回数の保存済みセルから引き継ぐ。
     // 別の再実行へ件数を誤って付けないよう、両方をキーにする。

@@ -205,3 +205,28 @@ def test_fetch_limits_counts_to_seven_eligible_runs_and_survives_missing_artifac
     assert calls == [9, 8, 7, 6, 5, 4, 3]
     assert "predicted_races" not in result[0]
     assert result[1]["predicted_races"] == 12
+
+@pytest.mark.parametrize("comparison,hidden", [
+    ("already_published", True), ("no_races", True), ("ok", False), ("error", False),
+])
+def test_skip_only_when_no_new_work(tmp_path, comparison, hidden):
+    report = {"status": "ok", "tasks": {"prediction": {"status": "already_published"},
+                                        "comparison": {"status": comparison}}}
+    (tmp_path / "daily_report.json").write_text(json.dumps(report), encoding="utf-8")
+    assert module.collect_counts(tmp_path).get("already_published", False) is hidden
+
+
+def test_skipped_runs_do_not_displace_history(monkeypatch):
+    runs = [dict(id=n, event="schedule", run_attempt=2, status="completed", conclusion="success",
+                 run_started_at="2026-12-29T00:00:00Z") for n in range(10, 0, -1)]
+    runs[0].update(status="in_progress", conclusion=None)
+    runs[2]["conclusion"] = "failure"
+    monkeypatch.setenv("GITHUB_RUN_ID", "10")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setenv("PREDICTION_RESULT", "success")
+    monkeypatch.setattr(module, "urlopen", lambda *a, **kw: BytesIO(json.dumps({"workflow_runs": runs}).encode()))
+    monkeypatch.setattr(module, "fetch_counts", lambda repo, run, token: {"already_published": run["id"] >= 8})
+    page = render_status(fetch_runs("owner/repo", "main", "token"), datetime.now(timezone.utc), "owner/repo")
+    assert 'data-omitted="10:2,9:2"' in page
+    assert page.count("data-run-id=") == 7
+    assert 'data-run-id="8"' in page and 'data-run-id="2"' in page

@@ -48,7 +48,20 @@ def collect_counts(output: Path) -> dict:
         daily and daily.get("status") != "running" and "comparison" not in tasks
     ):
         compared = 0
-    return dict(zip(COUNT_KEYS, (predicted, compared)))
+    counts = dict(zip(COUNT_KEYS, (predicted, compared)))
+    statuses = {task.get("status") for task in tasks.values()}
+    if (daily and daily.get("status") == "ok" and "already_published" in statuses
+            and statuses <= {"already_published", "no_races"}):
+        counts["already_published"] = True
+    return counts
+
+
+def skip_history(run: dict) -> bool:
+    # 配信失敗が判明した回は履歴に戻す。
+    return run.get("already_published") is True and (
+        run.get("conclusion") == "success" or
+        (run.get("status") == "in_progress" and run.get("prediction_result") == "success")
+    )
 
 
 # 確認済みの非負整数だけを件数として表示し、取得不能などはダッシュで示す。
@@ -68,7 +81,9 @@ def result_label(run: dict) -> str:
 # API情報をエスケープして日本時間の履歴表へ変換し、保存版ページのHTMLを返す。
 def render_status(runs: list[dict], now: datetime, repository: str = "", branch: str = "") -> str:
     rows = []
-    for run in runs[:MAX_RUNS]:
+    omitted = ",".join(f"{r['id']}:{r.get('run_attempt', 1)}" for r in runs if skip_history(r))
+    visible = [run for run in runs if not skip_history(run)]
+    for run in visible[:MAX_RUNS]:
         started = datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00"))
         # ブラウザ更新で同じ実行と再試行を識別するdata属性。埋め込む値はエスケープする。
         attrs = f' data-run-id="{escape(str(run.get("id", "")))}" data-attempt="{escape(str(run.get("run_attempt", 1)))}"' if repository else ""
@@ -91,7 +106,7 @@ def render_status(runs: list[dict], now: datetime, repository: str = "", branch:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise ValueError("Invalid public repository")
         live = (f'<p id="live-status" role="status" data-repository="{escape(repository)}" '
-                f'data-branch="{escape(branch)}">最新結果を確認しています…</p>'
+                f'data-branch="{escape(branch)}" data-omitted="{escape(omitted)}">最新結果を確認しています…</p>'
                 '<noscript><p>JavaScriptが無効なため、保存時点の情報を表示しています。</p></noscript>'
                 '<script src="job-status.js" defer></script>')
     return f'''<!doctype html>
@@ -102,7 +117,7 @@ a{{color:#38d996}}table{{width:100%;border-collapse:collapse}}th,td{{text-align:
 .table{{overflow-x:auto}}p{{line-height:1.7}}
 </style></head><body><a href="index.html">予想一覧へ戻る</a><h1>ジョブ実行状況</h1>
 <p>当日予想・前日結果照合の実行記録（最新7件まで）。日本時間23:00に翌日分を開始し、3:17・5:37・7:47・8:47に未完了分を再試行します。
-成功には非開催日の正常終了も含みます。実行日時は予想対象日とは異なる場合があります。</p>
+公開済みのため処理を省略した回は表示しません。成功には非開催日の正常終了も含みます。実行日時は予想対象日とは異なる場合があります。</p>
 <p>レース数は各処理が完了した件数です。非開催・照合未指定は0、記録を取得できない場合は「—」で表示します。</p>
 <p>全体結果はページを開いたときに最新情報を取得します。実行中の場合は、しばらくしてページを再読み込みしてください。
 予想・結果照合とレース数は保存時点の情報です。再実行などで対応する記録がない場合は「—」で表示します。</p>
@@ -147,8 +162,15 @@ def fetch_counts(repository: str, run: dict, token: str) -> dict:
         if zipped.getinfo("race_counts.json").file_size > 65536:
             raise ValueError("Race count report is too large")
         counts = json.loads(zipped.read("race_counts.json"))
-    return {key: counts.get(key) for key in COUNT_KEYS
-            if type(counts.get(key)) is int and counts[key] >= 0}
+    result = {key: counts[key] for key in COUNT_KEYS
+              if type(counts.get(key)) is int and counts[key] >= 0}
+    # 旧形式の定期実行では成功時のnullは公開済み、0は開催なし。
+    legacy_skip = (run.get("event") == "schedule" and run.get("conclusion") == "success"
+                   and set(counts) == set(COUNT_KEYS) and None in counts.values()
+                   and all(value is None or value == 0 for value in counts.values()))
+    if counts.get("already_published") is True or legacy_skip:
+        result["already_published"] = True
+    return result
 
 
 # 対象イベントとブランチの実行から最新7件を選び、それぞれの件数情報を補う。
@@ -164,13 +186,24 @@ def fetch_runs(repository: str, branch: str, token: str) -> list[dict]:
     # APIの予期しない応答形式を、実行履歴なしの正常結果として受け入れない。
     if not isinstance(runs, list):
         raise ValueError("Invalid workflow run response")
-    runs = [run for run in runs if run.get("event") in {"schedule", "workflow_dispatch"}][:MAX_RUNS]
+    if os.environ.get("PREDICTION_RESULT"):
+        annotate_current_run(runs, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
+                             os.environ["PREDICTION_RESULT"])
+    history = []
+    visible = 0
     for run in runs:
+        if run.get("event") not in {"schedule", "workflow_dispatch"}:
+            continue
         try:
             run.update(fetch_counts(repository, run, token))
         except (OSError, ValueError, KeyError, TypeError, BadZipFile):
             logging.warning("レース数の記録を取得できません: run_id=%s", run.get("id"))
-    return runs
+        history.append(run)
+        if not skip_history(run):
+            visible += 1
+            if visible == MAX_RUNS:
+                break
+    return history
 
 
 # ジョブ状況ページと公開JSを書き込み、既存ページへ状況ページの導線を補う。
@@ -227,9 +260,6 @@ def main() -> None:
         args.write_counts.write_text(json.dumps(collect_counts(args.run_output)), encoding="utf-8")
         return
     runs = fetch_runs(os.environ["GITHUB_REPOSITORY"], os.environ["DEFAULT_BRANCH"], os.environ["GH_TOKEN"])
-    if os.environ.get("PREDICTION_RESULT"):
-        annotate_current_run(runs, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-                             os.environ["PREDICTION_RESULT"])
     build_status(args.site, runs, datetime.now(JST))
 
 
